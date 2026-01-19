@@ -12,3 +12,7 @@ sentencepiece          # Required for T5 tokenizer
 accelerate             # Helps Transformers run faster/smoother
 protobuf               # Critical dependency for some tokenizers (Safety Add-on)
 numpy                  # Math operations (implicitly used by ML libs)
+
+
+# ----LLM Model -----
+huggingface-hub      # For loading models from Hugging Face Hub
