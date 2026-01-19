@@ -1,0 +1,14 @@
+# --- API & Database ---
+fastapi
+uvicorn
+python-dotenv
+supabase
+
+# --- ML & AI Models ---
+sentence_transformers  # For your embedding model in ml_utils.py
+transformers           # For Flan-T5 in LLM.py
+torch                  # Backend for Transformers
+sentencepiece          # Required for T5 tokenizer
+accelerate             # Helps Transformers run faster/smoother
+protobuf               # Critical dependency for some tokenizers (Safety Add-on)
+numpy                  # Math operations (implicitly used by ML libs)
