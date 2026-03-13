@@ -11,6 +11,7 @@ import { startCommandServer } from "./commandServer.js";
 import { setupLogger } from "../../lib/setupLogger.js";
 import express from "express"
 import pairRouter from "../api/pair.js"
+import { backendRequest } from "../../lib/BackendRequest.ts";
 
 const LOCAL_PORT = 3456;
 
@@ -42,9 +43,23 @@ app.whenReady().then(() => {
     }
 
     startCommandServer((event) => {
-        console.log("Terminal command:", event.command);
-        console.log("Exit code:", event.exitCode);
-        console.log("Directory:", event.cwd);
+
+        console.log("event", event)
+
+        // try {
+        //     const response = await backendRequest("/context/terminal", "POST", {
+        //         command: event.command,
+        //         exit_code: event.exitCode,
+        //         cwd: event.cwd,
+        //         timestamp: event.timestamp,
+        //         user_id: "user_id",
+        //     })
+
+        //     console.log("response", response)
+        // } catch (err) {
+        //     console.warn("[BrainOS] Failed to save terminal context:", err.message);
+        // }
+
     });
 
     createWindow()

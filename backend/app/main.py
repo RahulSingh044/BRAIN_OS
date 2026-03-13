@@ -2,7 +2,7 @@ from fastapi import FastAPI
 import app.models  # noqa: F401
 from app.api.v1.auth import router as auth_router
 from app.api.v1.users import router as user_router
-from app.api.v1.browser_context import router as context_router
+from app.api.v1.context import router as context_router
 from app.api.v1.semantic_analyzer import router as semantic_router
 from fastapi.middleware.cors import CORSMiddleware
 

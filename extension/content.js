@@ -25,9 +25,7 @@ async function sendPageData() {
 
     try {
 
-        console.log("Sending page data");
-
-        await fetch("http://localhost:8000/api/v1/browser/context", {
+        await fetch("http://localhost:8000/api/v1/context/browser", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
