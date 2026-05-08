@@ -194,7 +194,7 @@ export async function startGlobalWatcher({ onEvent, ...options } = {}) {
               fs.writeFileSync(SCAN_QUEUE_FILE, JSON.stringify(queue));
             }
             const lastEvent = lastFileEvent();
-            if(lastEvent && lastEvent.path === entry.path && lastEvent.type === entry.type) {
+            if (lastEvent && lastEvent.path === entry.path && lastEvent.type === entry.type) {
               updateFileEvent(lastEvent, entry);
               return;
             }
@@ -236,7 +236,7 @@ function normalizeEvent(type) {
     case "create": return "CREATED";
     case "update": return "MODIFIED";
     case "delete": return "DELETED";
-    default:       return type.toUpperCase();
+    default: return type.toUpperCase();
   }
 }
 

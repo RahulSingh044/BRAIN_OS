@@ -10,8 +10,8 @@
     "agent:install": "npm --prefix ../daemon install",
     "agent:start": "npm --prefix ../daemon start",
     "build:agent:binary": "node scripts/build-agent-binary.mjs",
-    "electron": "wait-on http://localhost:3000 && electron . --no-sandbox",
-    "start": "concurrently \"npm run dev\" \"npm run electron\""
+    "electron:dev": "wait-on http://localhost:3000 && electron . --no-sandbox",
+    "start": "concurrently -k -n NEXT,ELECTRON -c green,blue \"npm run dev\" \"npm run electron:dev\""
   },
   "dependencies": {
     "@parcel/watcher": "^2.5.6",

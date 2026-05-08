@@ -1,87 +1,160 @@
-let lastURL = location.href;
-let captured = false;
 
 const BRAINOS_BROWSER_EVENT_URL = "http://127.0.0.1:3456/api/browser/events";
 
-function extractPageData() {
+let currentURL = location.href;
+let startTime = Date.now();
+let activeTime = 0;
+let isActive = true;
+
+let currentPageSelections = [];
+let currentPageContent = scrapeContent();
+
+// ─── Selection capturing ───────────────────────────────
+function captureSelection() {
+    const selection = window.getSelection();
+    const selected = selection?.toString().trim();
+
+    if (!selected || selected.length < 3) return;
+
+    const alreadyCaptured = currentPageSelections.some(s => s.text === selected);
+    if (alreadyCaptured) return;
+
+    currentPageSelections.push({
+        text: selected,
+        timestamp: Date.now(),
+    });
+}
+
+document.addEventListener("mouseup", captureSelection);
+document.addEventListener("keyup", (e) => {
+    if (e.shiftKey || e.key === "End" || e.key === "Home") {
+        captureSelection();
+    }
+});
+
+
+// ─── Tab Visibility Tracking ─────────────────────────────
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+        activeTime += Date.now() - startTime;
+        isActive = false;
+
+        sendPageData(buildPageData(currentPageContent));
+    } else {
+        startTime = Date.now();
+        isActive = true;
+    }
+});
+
+// ─── Timing helpers ───────────────────────────────────────
+function getActiveDuration() {
+    return isActive ? activeTime + (Date.now() - startTime) : activeTime;
+}
+
+function resetTracking() {
+    activeTime = 0;
+    startTime = Date.now();
+}
+
+// ─── Content scraping ────────────────────
+function scrapeContent() {
+    const root =
+        document.querySelector("article") ||
+        document.querySelector("main") ||
+        document.body;
+
+    const text = Array.from(root.querySelectorAll("h1,h2,h3,p,li,pre,code"))
+        .map(el => el.innerText?.trim())
+        .filter(Boolean)
+        .filter(t => t.length > 20)
+        .join(" ")
+        .slice(0, 1000);
+
     return {
         title: document.title,
+        description: document.querySelector("meta[name='description']")?.content || "",
         url: location.href,
-        headings: [...document.querySelectorAll("h1,h2,h3")].map(e => e.innerText),
-        code: [...document.querySelectorAll("pre code")].map(e => e.innerText),
-        text: (document.body?.innerText ?? "").slice(0, 50000)
+        text,
     };
 }
 
-async function sendPageData() {
+// ─── Merge content + live duration at send time ───────────
+function buildPageData(content) {
+    return {
+        ...content,
+        selected: [...currentPageSelections],
+        duration: Math.floor(getActiveDuration() / 1000),
+    };
+}
 
-    if (captured) return;
-
-    captured = true;
-
-    const pageData = extractPageData();
-
+async function sendPageData(pageData) {
+    console.log("BRAINOS Browser Event:", pageData);
     try {
-
-        const response = await fetch(BRAINOS_BROWSER_EVENT_URL, {
+        const res = await fetch(BRAINOS_BROWSER_EVENT_URL, {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify(pageData)
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pageData),
         });
-
-        if (!response.ok) {
-            captured = false;
-            console.log("BrainOS browser event rejected:", response.status);
-        }
-
-    } catch (error) {
-        captured = false;
-        console.log("Send error:", error.message);
+        if (!res.ok) console.log("Rejected:", res.status);
+    } catch (e) {
+        console.log("Send error:", e.message);
     }
 }
 
-function startBrainOSCapture() {
+function onNavigate(newURL, contentSnapshot) {
+    if (newURL === currentURL) return;
 
-    window.addEventListener("load", () => {
-        setTimeout(sendPageData, 2000);
-    });
+    const content = contentSnapshot ?? currentPageContent;
+    const dataToSend = buildPageData(content);
+    sendPageData(dataToSend);
 
-    setInterval(() => {
+    currentURL = newURL;
+    currentPageSelections = [];
+    resetTracking();
 
-        if (location.href !== lastURL) {
-
-            lastURL = location.href;
-            captured = false;
-
-            setTimeout(sendPageData, 1500);
-
-        }
-
-    }, 2000);
-
-    let mutationTimer = null;
-
-    const observer = new MutationObserver(() => {
-
-        if (mutationTimer) return;
-
-        mutationTimer = setTimeout(() => {
-            mutationTimer = null;
-
-            if (!captured) sendPageData();
-
-        }, 2000);
-
-    });
-
-    if (document.body) {
-        observer.observe(document.body, {
-            childList: true,
-            subtree: true
-        });
-    }
+    // Update cache for the new page
+    setTimeout(() => {
+        currentPageContent = scrapeContent();
+    }, 300);
 }
 
-startBrainOSCapture();
+// ─── SPA Navigation Support ──────────────────────────────
+
+const originalPushState = history.pushState;
+history.pushState = function (...args) {
+    const snapshot = scrapeContent();
+    originalPushState.apply(this, args);
+    onNavigate(location.href, snapshot);
+};
+
+const originalReplaceState = history.replaceState;
+history.replaceState = function (...args) {
+    const snapshot = scrapeContent();
+    originalReplaceState.apply(this, args);
+    onNavigate(location.href, snapshot);
+};
+
+window.addEventListener("load", () => {
+    currentPageContent = scrapeContent();
+    sendPageData(buildPageData(currentPageContent));
+});
+
+window.addEventListener("error", (e) => {
+    console.error("BRAINOS script error:", e.message, e.lineno);
+});
+
+window.addEventListener("popstate", () => {
+    onNavigate(location.href, null);
+});
+
+// ─── Page Close / Refresh ────────────────────────────────
+window.addEventListener("beforeunload", () => {
+    navigator.sendBeacon(
+        BRAINOS_BROWSER_EVENT_URL,
+        new Blob(
+            [JSON.stringify(buildPageData(currentPageContent))],
+            { type: "application/json" }
+        )
+    );
+});
+

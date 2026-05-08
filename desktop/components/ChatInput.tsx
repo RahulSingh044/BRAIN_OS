@@ -276,7 +276,7 @@ export default function ChatInput() {
               onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), handleSend())}
               placeholder="Message your brain..."
               rows={1}
-              className="w-full bg-transparent text-white text-[16px] placeholder:text-zinc-600 outline-none resize-none py-2"
+              className="w-full bg-transparent text-white text-[16px] placeholder:text-zinc-600 outline-none resize-none py-1"
             />
 
             <div className="flex items-center justify-between mt-2 pt-2 border-t border-white/5">

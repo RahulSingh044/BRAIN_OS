@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// --- 1. Define the Interfaces ---
 interface TimelineItem {
     id: string;
     title: string;
@@ -31,7 +30,6 @@ interface TimelineGroup {
     items: TimelineItem[];
 }
 
-// --- 2. Apply the Types to your Data ---
 const timelineGroups: TimelineGroup[] = [
     {
         label: "TODAY",

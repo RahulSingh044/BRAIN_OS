@@ -9,6 +9,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
         const res = await fetch("http://127.0.0.1:3456/health");
         const data = await res.json();
+        console.log("data from the extension", data);
 
         if (res.ok && data.ok) {
             // Success Logic

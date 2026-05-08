@@ -18,11 +18,12 @@ db.pragma("journal_mode = WAL");
 db.exec(`
     CREATE TABLE IF NOT EXISTS browser_events (
         id TEXT PRIMARY KEY,
-        url TEXT,
         title TEXT,
+        url TEXT,
+        description TEXT,
         text TEXT,
-        headings TEXT,
-        code TEXT,
+        duration INTEGER,
+        selected TEXT,
         timestamp_ms INTEGER NOT NULL,
         recorded_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
@@ -48,11 +49,9 @@ function parseStringArray(value) {
 
 function rowToBrowserEvent(row) {
     if (!row) return row;
-
     return {
         ...row,
-        headings: parseStringArray(row.headings),
-        code: parseStringArray(row.code),
+        selected: parseStringArray(row.selected),
     };
 }
 
@@ -72,8 +71,6 @@ function rowToBrowserEvent(row) {
  */
 export function insertBrowserEvent(event) {
     const { url, title, text } = event;
-    const headings = normalizeStringArray(event.headings, "headings");
-    const code = normalizeStringArray(event.code, "code");
     const timestamp_ms = event.timestamp_ms ?? event.timestamp ?? Date.now();
     if (!Number.isFinite(Number(timestamp_ms)) || Number(timestamp_ms) <= 0) {
         throw new Error("browser event requires a valid timestamp_ms");
@@ -86,18 +83,20 @@ export function insertBrowserEvent(event) {
             id,
             url,
             title,
+            description,
             text,
-            headings,
-            code,
+            selected,
+            duration,
             timestamp_ms
         )
         VALUES (
             @id,
             @url,
             @title,
+            @description,
             @text,
-            @headings,
-            @code,
+            @selected,
+            @duration,
             @timestamp_ms
         )
     `);
@@ -108,16 +107,19 @@ export function insertBrowserEvent(event) {
         url: url ?? null,
         title: title ?? null,
         text: text ?? null,
-        headings: JSON.stringify(headings),
-        code: JSON.stringify(code),
+        description: description ?? null,
+        duration: duration ?? null,
+        selected: JSON.stringify(selected) ?? null,
         timestamp_ms: Number(timestamp_ms)
     });
 
     return {
         ...event,
         id: eventId,
-        headings,
-        code,
+        description,
+        text,
+        selected,
+        duration,
         timestamp_ms: Number(timestamp_ms),
         lastInsertRowid: result.lastInsertRowid,
         changes: result.changes,
@@ -137,8 +139,9 @@ export function readBrowserEvents(limit = 100, offset = 0) {
             url,
             title,
             text,
-            headings,
-            code,
+            description,
+            selected,
+            duration,
             timestamp_ms,
             datetime(timestamp_ms / 1000, 'unixepoch') AS created_at,
             recorded_at
@@ -157,8 +160,9 @@ export function lastBrowserEvent() {
             url,
             title,
             text,
-            headings,
-            code,
+            description,
+            selected,
+            duration,
             timestamp_ms,
             datetime(timestamp_ms / 1000, 'unixepoch') AS created_at,
             recorded_at
