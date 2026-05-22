@@ -63,6 +63,7 @@
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-slot": "^1.2.4",
     "@tanstack/react-query": "^5.100.9",
+    "active-win": "^8.2.1",
     "better-sqlite3": "^12.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -72,6 +73,7 @@
     "framer-motion": "^12.33.0",
     "fuse.js": "^7.3.0",
     "get-port": "^7.2.0",
+    "get-windows": "^9.3.0",
     "keytar": "^7.9.0",
     "lucide-react": "^0.562.0",
     "next": "16.1.1",
@@ -80,6 +82,7 @@
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "sqlite-vec": "^0.1.9",
+    "systeminformation": "^5.31.6",
     "tailwind-merge": "^3.4.0"
   },
   "devDependencies": {

@@ -9,7 +9,6 @@ export function registerSpotlightShortcut(toggle) {
     }
 
     const ret = globalShortcut.register(SHORTCUT_PRIMARY, () => {
-        console.log("[Spotlight] Shortcut triggered");
         toggle();
     });
 

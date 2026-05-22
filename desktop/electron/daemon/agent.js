@@ -22,6 +22,7 @@ import { SessionDetector } from "../../lib/memory/sessionDetechtor.js";
 import { startBrowserServer } from "../../lib/browser/server.js";
 import { recoverMemorySessions } from "../../lib/memory/sessionRecovery.js";
 import { startRenderPing } from "../../scripts/renderPing.js";
+import { startAppTracker } from "../../lib/app-session/tracker.js";
 
 // ── track everything we start so shutdown can stop it cleanly ──
 const state = {
@@ -42,8 +43,8 @@ function writePid() {
 }
 
 function clearPid() {
-  try { fs.unlinkSync(PID_FILE); } catch {}
-  try { fs.unlinkSync(READY_FILE); } catch {}
+  try { fs.unlinkSync(PID_FILE); } catch { }
+  try { fs.unlinkSync(READY_FILE); } catch { }
 }
 
 function markReady() {
@@ -102,9 +103,9 @@ export async function startAgent() {
   writePid();
 
   // register shutdown handlers FIRST — before anything can fail
-  process.once("SIGINT",  () => shutdown("SIGINT", { exitProcess: true }));
+  process.once("SIGINT", () => shutdown("SIGINT", { exitProcess: true }));
   process.once("SIGTERM", () => shutdown("SIGTERM", { exitProcess: true }));
-  process.once("SIGHUP",  () => shutdown("SIGHUP", { exitProcess: true }));
+  process.once("SIGHUP", () => shutdown("SIGHUP", { exitProcess: true }));
   // Windows
   process.on("message", (msg) => { if (msg === "shutdown") shutdown("IPC"); });
 
@@ -145,13 +146,20 @@ export async function startAgent() {
     });
     state.commandWatcher = commandWatcher;
     startLogRotationService();
-    
+
     // File scanner log watcher
     await replayMissedFileWatcherEvents();
     state.fileScannerLogWatcher = startFileWatcherLogWatcher();
 
     // File watcher
     await startGlobalWatcher({
+      onEvent: (event) => {
+        sessionDetector.onEvent(event);
+      },
+    });
+
+    //Application Tracker
+    startAppTracker({
       onEvent: (event) => {
         sessionDetector.onEvent(event);
       },
@@ -183,7 +191,7 @@ export async function startAgent() {
     }, 2 * 60000);
 
     // keep process alive — nothing else does this
-    state.keepAliveInterval = setInterval(() => {}, 1 << 30);
+    state.keepAliveInterval = setInterval(() => { }, 1 << 30);
 
     return { status: "started", pid: process.pid };
 
