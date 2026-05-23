@@ -196,6 +196,8 @@ export class SessionDetector {
       fileWatcherLogDrained: drained,
     });
 
+    closeSession(closed);
+
     this._onSessionClose?.({ type: "session", session: closed, sessionFilePath: closed.sessionFilePath });
 
     const sessionFilePath = closed.sessionFilePath;

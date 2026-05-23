@@ -79,30 +79,28 @@ export const closeSession = (session) => {
     });
 };
 
-export const addSession = (session) => {
+export const updateSessionSummary = (sessionId, data) => {
     const stmt = db.prepare(`
-        INSERT INTO sessions (id, started_at, session_type, dominant_app, dominant_dir, title, summary, embedding, importance, status)
-        VALUES (@id, @started_at, @session_type, @dominant_app, @dominant_dir, @title, @summary, @embedding, @importance, 'processed')
-        ON CONFLICT(id) DO UPDATE SET
-            session_type = excluded.session_type,
-            dominant_app = excluded.dominant_app,
-            dominant_dir = excluded.dominant_dir,
-            title = excluded.title,
-            summary = excluded.summary,
-            embedding = excluded.embedding,
-            importance = excluded.importance,
+        UPDATE sessions
+        SET session_type = @session_type,
+            dominant_app = @dominant_app,
+            dominant_dir = @dominant_dir,
+            title = @title,
+            summary = @summary,
+            embedding = @embedding,
+            importance = @importance,
             status = 'processed'
+        WHERE id = @id
     `);
     stmt.run({
-        id: session.id,
-        started_at: session.startedAt,
-        session_type: session.sessionType ?? null,
-        dominant_app: session.dominantApp ?? null,
-        dominant_dir: session.dominantDir ?? null,
-        title: session.title ?? null,
-        summary: session.summary ?? null,
-        embedding: session.embedding ?? null,
-        importance: session.importance ?? 0.5,
+        id: sessionId,
+        session_type: data.sessionType ?? null,
+        dominant_app: data.dominantApp ?? null,
+        dominant_dir: data.dominantDir ?? null,
+        title: data.title ?? null,
+        summary: data.summary ?? null,
+        embedding: data.embedding ?? null,
+        importance: data.importance ?? 0.5,
     });
 }
 

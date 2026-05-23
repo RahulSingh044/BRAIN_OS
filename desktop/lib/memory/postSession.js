@@ -3,7 +3,7 @@ import fs from "fs";
 import { getFile, getLastHistory } from "../../services/file_system/file.js";
 import { backendRequest } from "../BackendRequest.js";
 import { TRASH } from "../paths.js";
-import { addSession, addSessionChunk } from "./sessionStore.js";
+import { updateSessionSummary, addSessionChunk } from "./sessionStore.js";
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -181,9 +181,12 @@ export const postSession = async (sessionFilePath) => {
             embeddingVec = new Float32Array(embedding);
         }
 
-        addSession({
-            id: sessionObj.id || `session_${Date.now()}`,
-            startedAt: sessionObj.startedAt || Date.now(),
+        if (!sessionObj.id) {
+            console.warn("[Session] Skipping summary update: session ID is missing.");
+            return;
+        }
+
+        updateSessionSummary(sessionObj.id, {
             sessionType: sessionObj.sessionType || null,
             dominantApp: sessionObj.dominantApp || null,
             dominantDir: sessionObj.dominantDir || null,
