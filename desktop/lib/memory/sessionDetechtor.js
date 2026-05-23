@@ -1,10 +1,11 @@
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { openSession, closeSession } from "./sessionStore.js";
-import { postSession } from "./postSession.js";
+import { postSession, chunkSession } from "./postSession.js";
 import { FILE_WATCHER_LOG, MEMORY_SESSION } from "../paths.js";
 
-const GAP_TIMEOUT_MS  = 5 * 60 * 1000;
+const GAP_TIMEOUT_MS  = 1 * 60 * 1000;
 const CHUNK_INTERVAL_MS = 15 * 60 * 1000;
 const MAX_EVENTS_PER_CHUNK = 100;
 const FILE_WATCHER_DRAIN_WARN_MS = 30_000;
@@ -69,9 +70,10 @@ export class SessionDetector {
   constructor({ onSessionClose } = {}) {
     this._onSessionClose = onSessionClose;
     this._currentSession = null;
+    this._currentChunk = null;
+    this._currentChunkIndex = -1;
     this._gapTimer = null;
     this._chunkTimer = null;
-    this._previousSession = null;
     this._closing = false;
   }
 
@@ -80,112 +82,141 @@ export class SessionDetector {
 
     if (!this._currentSession) {
       this._startSession(event);
+    } else if (!this._currentChunk) {
+      this._startChunk(event);
     } else {
-      this._extendSession(event);
+      this._extendChunk(event);
     }
     this._resetGapTimer();
   }
 
   _startSession(event) {
     const startedAt = event.timestamp_ms ?? event.timestamp ?? Date.now();
-    const eventDir = event.cwd ?? event.dir ?? null;
     this._currentSession = {
-      id: null,
+      id: openSession(),
+      startedAt,
+      chunks: [],
+    };
+    this._currentSession.sessionFilePath = writeSessionFile(this._currentSession);
+    this._startChunk(event);
+    console.log(`[Session] opened ${this._currentSession.id}`);
+  }
+
+  _startChunk(event) {
+    const startedAt = event.timestamp_ms ?? event.timestamp ?? Date.now();
+    const eventDir = event.cwd ?? event.dir ?? null;
+    this._currentChunk = {
+      id: this._currentSession.id,
       startedAt,
       events: [event],
       dirs: new Set(eventDir ? [eventDir] : []),
       files: new Set(event.path ? [event.path] : []),
-      sessionFilePath: null,
     };
-    this._currentSession.id = openSession(this._currentSession);
-    this._currentSession.sessionFilePath = writeSessionFile(this._currentSession);
+    this._currentChunkIndex = this._currentSession.chunks.length;
+    this._currentSession.chunks.push(this._currentChunk);
+    writeSessionFile(this._currentSession);
     this._startChunkTimer();
-    console.log(`[Session] opened ${this._currentSession.id}`);
   }
 
-  _extendSession(event) {
-    this._currentSession.events.push(event);
-    if (event.cwd)  this._currentSession.dirs.add(event.cwd);
-    if (event.dir)  this._currentSession.dirs.add(event.dir);
-    if (event.path) this._currentSession.files.add(event.path);
+  _extendChunk(event) {
+    this._currentChunk.events.push(event);
+    if (event.cwd)  this._currentChunk.dirs.add(event.cwd);
+    if (event.dir)  this._currentChunk.files.add(event.dir);
+    if (event.path) this._currentChunk.files.add(event.path);
+
+    this._currentSession.chunks[this._currentChunkIndex] = this._currentChunk;
     writeSessionFile(this._currentSession);
 
-    if (this._currentSession.events.length >= MAX_EVENTS_PER_CHUNK) {
-      void this._closeSession("Max Events Reached");
+    if (this._currentChunk.events.length >= MAX_EVENTS_PER_CHUNK) {
+      this._closeChunk("Max Events Reached");
     }
   }
 
   _resetGapTimer() {
     clearTimeout(this._gapTimer);
     this._gapTimer = setTimeout(() => {
-      void this._closeSession("gap");
+      this._closeChunk("gap");
     }, GAP_TIMEOUT_MS);
   }
 
   _startChunkTimer() {
+    clearInterval(this._chunkTimer);
     this._chunkTimer = setInterval(() => {
-      if (this._currentSession) {
-        this._emitChunkBoundary();
-      }
+      this._closeChunk("timeout");
     }, CHUNK_INTERVAL_MS);
   }
 
-  _emitChunkBoundary() {
-    this._onSessionClose?.({
-      type: "chunk",
-      session: this._currentSession,
-      sessionFilePath: this._currentSession.sessionFilePath,
-      timestamp: Date.now(),
-    });
+  _closeChunk(reason = "chunk") {
+    if (!this._currentSession || !this._currentChunk) return;
+    
+    clearTimeout(this._gapTimer);
+    clearInterval(this._chunkTimer);
+    this._chunkTimer = null;
+    
+    const closedChunk = {
+      ...this._currentChunk,
+      endedAt: Date.now(),
+      reason,
+      dominantDir: this._dominantDir()
+    };
+    
+    const chunkIndex = this._currentChunkIndex;
+    this._currentSession.chunks[chunkIndex] = closedChunk;
+    writeSessionFile(this._currentSession);
+    
+    this._currentChunk = null;
+    this._currentChunkIndex = -1;
+    
+    if (closedChunk.events.length > 0 && closedChunk.reason !== "shutdown") {
+      // Process chunk asynchronously to avoid blocking the detector
+      chunkSession(this._currentSession.sessionFilePath, chunkIndex)
+        .catch(err => console.error("[Session] chunkSession failed:", err.message));
+    }
   }
 
   async _closeSession(reason) {
     if (!this._currentSession || this._closing) return;
     this._closing = true;
-    clearTimeout(this._gapTimer);
+
+    if (this._currentChunk) {
+        this._closeChunk(reason);
+    }
 
     const drained = await waitForFileWatcherLogToDrain();
 
     const closed = {
       ...this._currentSession,
       endedAt: Date.now(),
-      reason,
-      dominantDir: this._dominantDir(),
-      prevSessionId: this._previousSession ?? null,
+      reason
     };
+
     closed.sessionFilePath = writeSessionFile(closed, {
       status: "closed",
       closedAt: closed.endedAt,
       fileWatcherLogDrained: drained,
     });
 
-    closeSession(closed);
-    console.log(`[Session] closed ${closed.id} (${reason})`);
-
     this._onSessionClose?.({ type: "session", session: closed, sessionFilePath: closed.sessionFilePath });
 
-    this._previousSession = this._currentSession.id;
+    const sessionFilePath = closed.sessionFilePath;
     this._currentSession = null;
-    clearInterval(this._chunkTimer);
-    this._chunkTimer = null;
     this._closing = false;
 
-    if (closed.reason !== "shutdown" && closed.events.length > 0) {
-      try {
-        await postSession(closed.sessionFilePath);
-      } catch (err) {
+    if (closed.reason !== "shutdown") {
+      postSession(sessionFilePath).catch(err => {
         console.error("[Session] postSession failed:", err.message);
-      }
+      });
     }
   }
 
   _dominantDir() {
-    if (!this._currentSession?.dirs.size) return null;
-    return [...this._currentSession.dirs][0];
+    if (!this._currentChunk?.dirs.size) return null;
+    return [...this._currentChunk.dirs][0];
   }
 
   async flush() {
     clearTimeout(this._gapTimer);
+    clearInterval(this._chunkTimer);
     if (this._currentSession) {
       await this._closeSession("shutdown");
     }

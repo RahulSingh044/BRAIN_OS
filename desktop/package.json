@@ -12,7 +12,7 @@
   "main": "electron/main/index.js",
   "scripts": {
     "dev": "next dev",
-    "electron:dev": "wait-on http://localhost:3000 && XDG_SESSION_TYPE=x11 electron --ozone-platform=x11 .",
+    "electron:dev": "wait-on http://localhost:3000 && electron .",
     "start": "concurrently -k -n NEXT,ELECTRON -c green,blue \"npm run dev\" \"npm run electron:dev\"",
     "postinstall": "electron-builder install-app-deps",
     "build:next": "next build && node scripts/copy-standalone.js",

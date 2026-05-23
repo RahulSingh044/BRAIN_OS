@@ -1,25 +1,26 @@
-import Database from "better-sqlite3";
-import { DATABASE, TRASH } from "../paths.js";
 import path from "path";
 import fs from "fs";
 import { getFile, getLastHistory } from "../../services/file_system/file.js";
-import { summarizeSession } from "../../services/memory/summary.js";
-import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
+import { backendRequest } from "../BackendRequest.js";
+import { TRASH } from "../paths.js";
+import { addSession, addSessionChunk } from "./sessionStore.js";
 
-const dbDir = path.dirname(DATABASE);
-if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-}
+const REQUEST_TIMEOUT_MS = 60_000;
 
-const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
-loadSQLiteVec(db);
-function readSession(sessionOrPath) {
-    if (typeof sessionOrPath !== "string") return { session: sessionOrPath, filePath: null };
+function readChunk(sessionOrPath, chunkIndex) {
+    if (typeof sessionOrPath !== "string") return { chunk: sessionOrPath, filePath: null };
 
     const raw = fs.readFileSync(sessionOrPath, "utf8");
     const payload = JSON.parse(raw);
-    return { session: payload.session ?? payload, filePath: sessionOrPath };
+    const chunks = payload.session ? payload.session.chunks : payload.chunks;
+
+    return { chunk: chunks[chunkIndex], filePath: sessionOrPath };
+}
+
+function getSessionPayload(sessionFilePath) {
+    const raw = fs.readFileSync(sessionFilePath, "utf8");
+    const payload = JSON.parse(raw);
+    return payload.session ? payload.session : payload;
 }
 
 function markSessionFile(filePath, patch) {
@@ -28,6 +29,18 @@ function markSessionFile(filePath, patch) {
     const raw = fs.readFileSync(filePath, "utf8");
     const payload = JSON.parse(raw);
     fs.writeFileSync(filePath, JSON.stringify({ ...payload, ...patch }, null, 2), "utf8");
+}
+
+function writeChunkResultToFile(filePath, chunkIndex, result) {
+    if (!filePath || !fs.existsSync(filePath)) return;
+
+    const raw = fs.readFileSync(filePath, "utf8");
+    const payload = JSON.parse(raw);
+    const chunks = payload.session ? payload.session.chunks : payload.chunks;
+    if (!chunks || !chunks[chunkIndex]) return;
+
+    chunks[chunkIndex] = { ...chunks[chunkIndex], ...result };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
 }
 
 function trashSessionFile(filePath, sessionId) {
@@ -39,22 +52,21 @@ function trashSessionFile(filePath, sessionId) {
     return trashPath;
 }
 
-function processSession(events) {
-    // Placeholder for any synchronous processing needed before summarization
+function processEvents(events) {
     const processedEvents = [];
-    for(const event of events) {
-        if(event.entryType === "file") {
-            if(event.type === "CREATED") {
+    for (const event of events) {
+        if (event.entryType === "file") {
+            if (event.type === "CREATED") {
                 const metadata = getFile(event.id);
-                if(!metadata || !metadata.summary) continue;
+                if (!metadata || !metadata.summary) continue;
 
                 event.fileSummary = metadata.summary;
-            }else if(event.type === "MODIFIED") {
+            } else if (event.type === "MODIFIED") {
                 const history = getLastHistory(event.id);
-                if(!history || !history.summary) continue;
+                if (!history || !history.summary) continue;
 
                 const metadata = getFile(event.id);
-                if(!metadata || !metadata.summary) continue;
+                if (!metadata || !metadata.summary) continue;
 
                 event.currentSummary = metadata.summary;
                 event.previousSummary = history.summary;
@@ -65,19 +77,39 @@ function processSession(events) {
     return processedEvents;
 }
 
-export async function postSession(sessionOrPath) {
-    const { session, filePath } = readSession(sessionOrPath);
-    const sessionId = session.id;
-    const events = processSession(session.events ?? []);
-    const dominantApp = "BrainOS";
-    const dominantDir = session.dominantDir;
+export async function chunkSession(sessionOrPath, chunkIndex) {
+    const { chunk, filePath } = readChunk(sessionOrPath, chunkIndex);
+    if (!chunk) return;
+    const sessionId = chunk.id;
+    const events = processEvents(chunk.events ?? []);
 
     markSessionFile(filePath, { status: "processing", processingStartedAt: Date.now() });
 
+    const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Summary backend request timed out")), REQUEST_TIMEOUT_MS)
+    );
+
     try {
-        const message = await summarizeSession(events);
-        const { title, sessionType, summary, importance, embedding } = message;
-        const prevSessionId = session.prevSessionId;
+        const fetchPromise = backendRequest("/session/summary", "POST", { session: events });
+        const response = await Promise.race([fetchPromise, timeoutPromise]);
+
+        const bodyText = await response.text();
+        let body = {};
+        if (bodyText) {
+            try {
+                body = JSON.parse(bodyText);
+            } catch {
+                throw new Error(`Summary backend returned invalid JSON: ${bodyText}`);
+            }
+        }
+
+        if (!response.ok) {
+            const detail = typeof body?.detail === "string" ? `: ${body.detail}` : "";
+            throw new Error(`HTTP ${response.status} ${response.statusText}${detail}`);
+        }
+
+        const { title, chunkType, summary, importance, embedding } = body;
+
         let embeddingVec = null;
         if (Array.isArray(embedding) && embedding.length > 0) {
             embeddingVec = new Float32Array(embedding);
@@ -85,37 +117,88 @@ export async function postSession(sessionOrPath) {
 
         const importanceValue = typeof importance === "number" ? importance : parseFloat(importance) || 0.5;
 
-        const stmt = db.prepare(`
-            UPDATE sessions
-            SET title = @title,
-                session_type = @session_type,
-                dominant_app = @dominant_app,
-                dominant_dir = @dominant_dir,
-                summary = @summary,
-                embedding = @embedding,
-                importance = @importance,
-                prev_session_id = @prev_session_id,
-                status = 'processed'
-            WHERE id = @id
-        `);
-
-        stmt.run({
-            id: sessionId,
-            title,
-            session_type: sessionType,
-            dominant_app: dominantApp,
-            dominant_dir: dominantDir,
-            summary,
-            embedding: embeddingVec,
+        addSessionChunk(sessionId, {
+            chunkIndex,
+            startedAt: chunk.startedAt,
+            endedAt: chunk.endedAt,
+            type: chunkType ?? null,
+            dominantApp: chunk.dominantApp ?? null,
+            dominantDir: chunk.dominantDir ?? null,
+            title: title ?? null,
+            summary: summary ?? null,
             importance: importanceValue,
-            prev_session_id: prevSessionId ?? null,
+            embedding: embeddingVec
         });
 
-        const trashPath = trashSessionFile(filePath, sessionId);
-        return { sessionId, trashPath };
+        writeChunkResultToFile(filePath, chunkIndex, {
+            title: title ?? null,
+            summary: summary ?? null
+        });
+
     } catch (error) {
         markSessionFile(filePath, { status: "closed", processingError: error.message });
         console.error("[Memory] Summary failed:", error);
+        throw error;
+    }
+}
+
+export const postSession = async (sessionFilePath) => {
+    const sessionObj = getSessionPayload(sessionFilePath);
+    const chunksPayload = (sessionObj.chunks || []).map((chunk) => ({
+        type: "MODIFIED",
+        name: `[Sub-session summary]: ${chunk.title || ''} - ${chunk.summary || ''}`
+    }));
+
+    markSessionFile(sessionFilePath, { status: "processing", processingStartedAt: Date.now() });
+
+    const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Summary backend request timed out")), REQUEST_TIMEOUT_MS)
+    );
+
+    try {
+        const fetchPromise = backendRequest("/session/summary", "POST", { session: chunksPayload });
+        const response = await Promise.race([fetchPromise, timeoutPromise]);
+
+        const bodyText = await response.text();
+        let body = {};
+        if (bodyText) {
+            try {
+                body = JSON.parse(bodyText);
+            } catch {
+                throw new Error(`Summary backend returned invalid JSON: ${bodyText}`);
+            }
+        }
+
+        if (!response.ok) {
+            const detail = typeof body?.detail === "string" ? `: ${body.detail}` : "";
+            throw new Error(`HTTP ${response.status} ${response.statusText}${detail}`);
+        }
+
+        const { summary, embedding } = body;
+
+        let embeddingVec = null;
+        if (Array.isArray(embedding) && embedding.length > 0) {
+            embeddingVec = new Float32Array(embedding);
+        }
+
+        addSession({
+            id: sessionObj.id || `session_${Date.now()}`,
+            startedAt: sessionObj.startedAt || Date.now(),
+            sessionType: sessionObj.sessionType || null,
+            dominantApp: sessionObj.dominantApp || null,
+            dominantDir: sessionObj.dominantDir || null,
+            title: sessionObj.title || null,
+            summary: summary ?? null,
+            embedding: embeddingVec,
+            importance: 0.5
+        });
+
+        markSessionFile(sessionFilePath, { status: "closed", summary: summary ?? null, embedding: embeddingVec });
+
+        trashSessionFile(sessionFilePath);
+    } catch (error) {
+        markSessionFile(sessionFilePath, { status: "closed", processingError: error.message });
+        console.error("[Memory] Session summary failed:", error);
         throw error;
     }
 }

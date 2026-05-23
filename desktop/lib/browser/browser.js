@@ -70,7 +70,7 @@ function rowToBrowserEvent(row) {
  * @returns {Object} The inserted event with its ID
  */
 export function insertBrowserEvent(event) {
-    const { url, title, text } = event;
+    const { url, title, text, description, duration, selected } = event;
     const timestamp_ms = event.timestamp_ms ?? event.timestamp ?? Date.now();
     if (!Number.isFinite(Number(timestamp_ms)) || Number(timestamp_ms) <= 0) {
         throw new Error("browser event requires a valid timestamp_ms");

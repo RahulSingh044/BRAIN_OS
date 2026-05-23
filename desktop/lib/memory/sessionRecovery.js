@@ -26,7 +26,7 @@ function normalizeSession(session, filePath) {
         ...session,
         dirs: Array.isArray(session.dirs) ? session.dirs : [...(session.dirs ?? [])],
         files: Array.isArray(session.files) ? session.files : [...(session.files ?? [])],
-        events: Array.isArray(session.events) ? session.events : [],
+        chunks: Array.isArray(session.chunks) ? session.chunks : [],
         sessionFilePath: filePath,
     };
 }
@@ -38,14 +38,26 @@ function eventTimestamp(event) {
 
 function closeRecoveredSession(filePath, payload) {
     const session = normalizeSession(payload.session, filePath);
-    const latestEventAt = session.events.reduce((latest, event) => {
-        return Math.max(latest, eventTimestamp(event));
+    const latestEventAt = session.chunks.reduce((latestChunk, chunk) => {
+        const latestInChunk = (chunk.events || []).reduce((latest, event) => {
+            return Math.max(latest, eventTimestamp(event));
+        }, 0);
+        return Math.max(latestChunk, latestInChunk);
     }, 0);
     const fallbackEndedAt = Math.max(Date.now(), Number(session.startedAt ?? 0));
     const endedAt = latestEventAt > 0
         ? Math.max(latestEventAt + 1, Number(session.startedAt ?? 0))
         : fallbackEndedAt;
     const dominantDir = session.dominantDir ?? session.dirs[0] ?? null;
+
+    if (session.chunks.length > 0) {
+        const lastChunk = session.chunks[session.chunks.length - 1];
+        if (!lastChunk.endedAt) {
+            lastChunk.endedAt = endedAt;
+            lastChunk.reason = lastChunk.reason || "recovered";
+        }
+    }
+
     const closed = {
         ...session,
         endedAt,
@@ -102,7 +114,8 @@ export async function recoverMemorySessions({ postSession = defaultPostSession, 
             recovered += 1;
         }
 
-        if (!session.events.length) {
+        const totalEvents = session.chunks.reduce((sum, chunk) => sum + (chunk.events?.length || 0), 0);
+        if (totalEvents === 0) {
             trashEmptySessionFile(filePath, session.id);
             trashed += 1;
             continue;

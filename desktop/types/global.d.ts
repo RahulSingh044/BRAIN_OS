@@ -38,8 +38,6 @@ type session = {
   ended_at: string,
   id: string,
   importance: number,
-  prev_session_id: string,
-  session_type: string,
   started_at: number,
   status: string,
   summary: string,
