@@ -70,6 +70,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   spotlight: {
     searchApps: (query) => ipcRenderer.invoke("spotlight:search-apps", query),
     executeApp: (app) => ipcRenderer.invoke("spotlight:execute-app", app),
-  }
+  },
+
+  search: {
+    query: (query) => ipcRenderer.invoke("search:query", { query }),
+  },
+
+  shell: {
+    openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  },
 
 });

@@ -43,7 +43,7 @@ export async function trackProcess({ onEvent = () => { } } = {}) {
                 state: pid === focusedPid ? "FOCUSED" : "BACKGROUND",
             };
 
-            // onEvent({ type: "APP_STARTED", data: app });
+            onEvent({ entryType: "app", type: "APP_STARTED", data: app });
             activeApps.set(pid, app);
         } else {
             const app = activeApps.get(pid);
@@ -60,7 +60,7 @@ export async function trackProcess({ onEvent = () => { } } = {}) {
             app.durationSeconds = Math.round((app.endedAt - app.startedAt) / 1000);
 
             // console.log(`[App-Session] Closed: ${app.appName}, duration: ${app.durationSeconds}s`);
-            // onEvent({ type: "APP_CLOSED", data: app });
+            onEvent({ entryType: "app", type: "APP_CLOSED", data: app });
             saveClosedApp(app);
             activeApps.delete(pid);
         }

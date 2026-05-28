@@ -32,10 +32,11 @@ export async function trackFocus({ onEvent = () => { } } = {}) {
         app.title = win.title;
         app.path = app.path || win.path;
 
-        // onEvent({
-        //     type: "APP_FOCUSED",
-        //     data: app,
-        // });
+        onEvent({
+            entryType: "app",
+            type: "APP_FOCUSED",
+            data: app,
+        });
 
         return app;
     }

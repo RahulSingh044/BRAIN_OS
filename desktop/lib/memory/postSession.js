@@ -83,6 +83,15 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
     const sessionId = chunk.id;
     const events = processEvents(chunk.events ?? []);
 
+    // Derive dominantApp: pick the app with the highest focusTime that was
+    // active at or before this chunk ended (uses the now-serialized apps array).
+    const sessionObj = filePath ? getSessionPayload(filePath) : null;
+    const dominantApp = Array.isArray(sessionObj?.apps) && sessionObj.apps.length > 0
+        ? (sessionObj.apps
+            .filter(a => a.startedAt <= (chunk.endedAt ?? Date.now()))
+            .sort((a, b) => (b.focusTime ?? 0) - (a.focusTime ?? 0))[0]?.appName ?? null)
+        : null;
+
     markSessionFile(filePath, { status: "processing", processingStartedAt: Date.now() });
 
     const timeoutPromise = new Promise((_, reject) =>
@@ -122,7 +131,7 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
             startedAt: chunk.startedAt,
             endedAt: chunk.endedAt,
             type: chunkType ?? null,
-            dominantApp: chunk.dominantApp ?? null,
+            dominantApp: dominantApp,
             dominantDir: chunk.dominantDir ?? null,
             title: title ?? null,
             summary: summary ?? null,
@@ -196,7 +205,7 @@ export const postSession = async (sessionFilePath) => {
             importance: 0.5
         });
 
-        markSessionFile(sessionFilePath, { status: "closed", summary: summary ?? null, embedding: embeddingVec });
+        markSessionFile(sessionFilePath, { status: "closed", summary: summary ?? null });
 
         trashSessionFile(sessionFilePath);
     } catch (error) {

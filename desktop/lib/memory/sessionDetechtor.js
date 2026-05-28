@@ -4,8 +4,9 @@ import crypto from "crypto";
 import { openSession, closeSession } from "./sessionStore.js";
 import { postSession, chunkSession } from "./postSession.js";
 import { FILE_WATCHER_LOG, MEMORY_SESSION } from "../paths.js";
+import { activeApps } from "../app-session/memory.store.js";
 
-const GAP_TIMEOUT_MS  = 1 * 60 * 1000;
+const GAP_TIMEOUT_MS = 1 * 60 * 1000;
 const CHUNK_INTERVAL_MS = 15 * 60 * 1000;
 const MAX_EVENTS_PER_CHUNK = 100;
 const FILE_WATCHER_DRAIN_WARN_MS = 30_000;
@@ -15,11 +16,21 @@ function sessionFilePath(sessionId) {
   return path.join(MEMORY_SESSION, `${sessionId}.json`);
 }
 
+function serializeChunk(chunk) {
+  return {
+    ...chunk,
+    dirs:  chunk.dirs  instanceof Set ? [...chunk.dirs]           : (chunk.dirs  ?? []),
+    files: chunk.files instanceof Set ? [...chunk.files]          : (chunk.files ?? []),
+    apps:  chunk.apps  instanceof Map ? [...chunk.apps.values()]  : (chunk.apps  ?? []),
+  };
+}
+
 function serializeSession(session) {
   return {
     ...session,
-    dirs: Array.isArray(session.dirs) ? session.dirs : [...(session.dirs ?? [])],
-    files: Array.isArray(session.files) ? session.files : [...(session.files ?? [])],
+    dirs:   Array.isArray(session.dirs)  ? session.dirs  : [...(session.dirs  ?? [])],
+    files:  Array.isArray(session.files) ? session.files : [...(session.files ?? [])],
+    chunks: (session.chunks ?? []).map(serializeChunk),
   };
 }
 
@@ -90,7 +101,7 @@ export class SessionDetector {
     this._resetGapTimer();
   }
 
-  _startSession(event) {
+  _startSession(event = {}) {
     const startedAt = event.timestamp_ms ?? event.timestamp ?? Date.now();
     this._currentSession = {
       id: openSession(),
@@ -102,15 +113,16 @@ export class SessionDetector {
     console.log(`[Session] opened ${this._currentSession.id}`);
   }
 
-  _startChunk(event) {
+  _startChunk(event = {}) {
     const startedAt = event.timestamp_ms ?? event.timestamp ?? Date.now();
     const eventDir = event.cwd ?? event.dir ?? null;
     this._currentChunk = {
       id: this._currentSession.id,
       startedAt,
-      events: [event],
+      events: event.entryType !== "app" ? [event] : [],
       dirs: new Set(eventDir ? [eventDir] : []),
       files: new Set(event.path ? [event.path] : []),
+      apps: new Map(activeApps),  // capture current app states at chunk start
     };
     this._currentChunkIndex = this._currentSession.chunks.length;
     this._currentSession.chunks.push(this._currentChunk);
@@ -119,9 +131,10 @@ export class SessionDetector {
   }
 
   _extendChunk(event) {
-    this._currentChunk.events.push(event);
-    if (event.cwd)  this._currentChunk.dirs.add(event.cwd);
-    if (event.dir)  this._currentChunk.files.add(event.dir);
+    if (event.entryType !== "app") this._currentChunk.events.push(event);
+    else this._currentChunk.apps.set(event.data.pid, event.data);  // update app states on each app event
+    if (event.cwd) this._currentChunk.dirs.add(event.cwd);
+    if (event.dir) this._currentChunk.files.add(event.dir);
     if (event.path) this._currentChunk.files.add(event.path);
 
     this._currentSession.chunks[this._currentChunkIndex] = this._currentChunk;
@@ -148,25 +161,25 @@ export class SessionDetector {
 
   _closeChunk(reason = "chunk") {
     if (!this._currentSession || !this._currentChunk) return;
-    
+
     clearTimeout(this._gapTimer);
     clearInterval(this._chunkTimer);
     this._chunkTimer = null;
-    
+
     const closedChunk = {
       ...this._currentChunk,
       endedAt: Date.now(),
       reason,
       dominantDir: this._dominantDir()
     };
-    
+
     const chunkIndex = this._currentChunkIndex;
     this._currentSession.chunks[chunkIndex] = closedChunk;
     writeSessionFile(this._currentSession);
-    
+
     this._currentChunk = null;
     this._currentChunkIndex = -1;
-    
+
     if (closedChunk.events.length > 0 && closedChunk.reason !== "shutdown") {
       // Process chunk asynchronously to avoid blocking the detector
       chunkSession(this._currentSession.sessionFilePath, chunkIndex)
@@ -179,7 +192,7 @@ export class SessionDetector {
     this._closing = true;
 
     if (this._currentChunk) {
-        this._closeChunk(reason);
+      this._closeChunk(reason);
     }
 
     const drained = await waitForFileWatcherLogToDrain();

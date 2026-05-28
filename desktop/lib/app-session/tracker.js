@@ -14,7 +14,7 @@ export function startAppTracker({ onEvent }) {
 
 async function runProcess(onEvent) {
     try {
-        console.log("[App-Session] trackProcess tick");
+        // console.log("[App-Session] trackProcess tick");
         await trackProcess({ onEvent });
     } catch (err) {
         console.error("[App-Session] trackProcess error:", err);

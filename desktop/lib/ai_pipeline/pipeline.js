@@ -3,25 +3,21 @@ import path from "path";
 import fs from "fs";
 import { DATABASE } from "../paths.js";
 import { backendRequest } from "../BackendRequest.js";
-import { understandQuery } from "./queryUnderstanding.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
+import { planQuery, fallbackPlan } from "./planner.js";
+import { execute } from "./executor.js";
 
-const VECTOR_TIMEOUT_MS = 2500;
-const MAX_RESULTS = 20;
-const RRF_K = 60;
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+const ANSWER_TOP_FILES = 5;        // Max files sent to the answer LLM
+const ANSWER_TOP_SESSIONS = 5;     // Max sessions sent to the answer LLM
+const ANSWER_TOP_TERMINAL = 10;    // Max terminal events sent
+const ANSWER_TOP_BROWSER = 8;      // Max browser events sent
 
-const DOMAIN_SYNONYMS = {
-    auth: ["login", "token", "jwt", "oauth", "session"],
-    bug: ["error", "exception", "failure", "crash", "fix"],
-    database: ["sqlite", "postgres", "schema", "migration", "query"],
-    encryption: ["crypto", "cipher", "aes", "key", "hash"],
-    file: ["path", "document", "node", "folder"],
-    frontend: ["react", "component", "tsx", "ui"],
-    search: ["fts", "semantic", "vector", "retrieval"],
-};
-
-const TIME_UNSUPPORTED_ANSWER =
-    "BrainOS is not ready for time based queries yet. Session monitoring is being repaired, so I can't reliably answer activity or time-window questions right now.";
+// ---------------------------------------------------------------------------
+// DB bootstrap
+// ---------------------------------------------------------------------------
 
 function openDb() {
     const dbDir = path.dirname(DATABASE);
@@ -32,100 +28,13 @@ function openDb() {
     try {
         loadSQLiteVec(db);
         db.vec_loaded = true;
-    } catch (_) {
+    } catch {
         db.vec_loaded = false;
     }
     return db;
 }
 
-export async function answerQuery(query) {
-    const earlyAnalysis = understandQuery(query);
-    if (earlyAnalysis.timeRange) {
-        return {
-            success: true,
-            answer: TIME_UNSUPPORTED_ANSWER,
-            notes: [],
-            sources: [],
-            confidence: "low",
-            intent: earlyAnalysis.intent.primary,
-            timeUnsupported: true,
-        };
-    }
-
-    const db = openDb();
-    try {
-        ensureBaseTables(db);
-        ensureFtsTables(db);
-        refreshFtsTables(db);
-
-        const analysis = understandQuery(query, loadKnownEntities(db));
-
-        const retrieval = await retrieve(db, analysis);
-        let fused = fuseResults(retrieval.paths);
-        let confidence = assessConfidence(fused);
-        let expanded = false;
-
-        if (confidence.level === "low" && analysis.keywords.length > 0) {
-            const expandedAnalysis = {
-                ...analysis,
-                keywords: expandKeywords(analysis.keywords),
-            };
-            const expandedRetrieval = await retrieve(db, expandedAnalysis);
-            const expandedFused = fuseResults(expandedRetrieval.paths);
-            const expandedConfidence = assessConfidence(expandedFused);
-            if (expandedConfidence.score >= confidence.score) {
-                fused = expandedFused;
-                confidence = expandedConfidence;
-                expanded = true;
-            }
-        }
-
-        const candidates = hydrateCandidates(db, fused.slice(0, MAX_RESULTS));
-        const answer = await generateAnswer(analysis, confidence.level, candidates.slice(0, 3), expanded);
-        const validated = validateAnswer(answer, confidence.level, candidates.slice(0, 5));
-
-        return {
-            success: true,
-            answer: validated,
-            notes: candidates.slice(0, 5).map(toSearchResult),
-            sources: candidates.slice(0, 5).map(toSource),
-            confidence: confidence.level,
-            intent: analysis.intent.primary,
-            expanded,
-        };
-    } catch (err) {
-        return {
-            success: false,
-            error: err.message,
-            answer: "Sorry, I hit a local search error while querying your BrainOS index.",
-            notes: [],
-            sources: [],
-            confidence: "low",
-        };
-    } finally {
-        db.close();
-    }
-}
-
-function loadKnownEntities(db) {
-    const topDirs = db.prepare(`
-        SELECT DISTINCT parent_path
-        FROM fs_nodes
-        WHERE parent_path IS NOT NULL
-        LIMIT 200
-    `).all().map((row) => path.basename(row.parent_path)).filter(Boolean);
-
-    const fileNames = db.prepare(`
-        SELECT name FROM fs_nodes
-        WHERE node_type = 'file'
-        ORDER BY indexed_at IS NULL ASC, indexed_at DESC, modified_ts DESC
-        LIMIT 500
-    `).all().map((row) => row.name).filter(Boolean);
-
-    return { topDirs, fileNames };
-}
-
-function ensureBaseTables(db) {
+function ensureTables(db) {
     db.exec(`
         CREATE TABLE IF NOT EXISTS fs_nodes (
             id               TEXT PRIMARY KEY,
@@ -146,7 +55,6 @@ function ensureBaseTables(db) {
             deleted_ts       INTEGER,
             recorded_at      INTEGER DEFAULT (unixepoch('now') * 1000)
         );
-
         CREATE TABLE IF NOT EXISTS fs_metadata (
             id         TEXT PRIMARY KEY,
             node_id    TEXT NOT NULL,
@@ -154,7 +62,6 @@ function ensureBaseTables(db) {
             embedding  BLOB,
             updated_at INTEGER DEFAULT (unixepoch('now') * 1000)
         );
-
         CREATE TABLE IF NOT EXISTS fs_chunks (
             id               TEXT PRIMARY KEY,
             node_id          TEXT NOT NULL,
@@ -166,50 +73,78 @@ function ensureBaseTables(db) {
             embedding        BLOB,
             created_at       INTEGER DEFAULT (unixepoch('now') * 1000)
         );
-
+        CREATE TABLE IF NOT EXISTS fs_node_history (
+            id                   TEXT PRIMARY KEY,
+            node_id              TEXT NOT NULL,
+            prev_summary         TEXT,
+            prev_embedding       BLOB,
+            structural_fingerprint TEXT,
+            change_magnitude     REAL,
+            session_uuid         TEXT,
+            change_trigger       TEXT,
+            captured_at          INTEGER DEFAULT (unixepoch('now') * 1000)
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            id             TEXT PRIMARY KEY,
+            started_at     INTEGER NOT NULL,
+            ended_at       INTEGER,
+            duration_ms    INTEGER,
+            session_type   TEXT,
+            dominant_app   TEXT,
+            dominant_dir   TEXT,
+            title          TEXT,
+            summary        TEXT,
+            embedding      BLOB,
+            importance     REAL DEFAULT 0.5,
+            status         TEXT DEFAULT 'open',
+            prev_session_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS terminal_events (
+            id           TEXT PRIMARY KEY,
+            command      TEXT,
+            exit_code    TEXT,
+            cwd          TEXT,
+            timestamp_ms INTEGER NOT NULL,
+            recorded_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+            user_id      TEXT
+        );
+        CREATE TABLE IF NOT EXISTS browser_events (
+            id           TEXT PRIMARY KEY,
+            title        TEXT,
+            url          TEXT,
+            description  TEXT,
+            text         TEXT,
+            duration     INTEGER,
+            selected     TEXT,
+            timestamp_ms INTEGER NOT NULL,
+            recorded_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS pipeline_meta (
             key   TEXT PRIMARY KEY,
             value TEXT
         );
-    `);
-}
-
-function ensureFtsTables(db) {
-    db.exec(`
         CREATE VIRTUAL TABLE IF NOT EXISTS fs_nodes_fts USING fts5(
-            node_id UNINDEXED,
-            path,
-            name,
-            extension,
-            summary
+            node_id UNINDEXED, path, name, extension, summary
         );
-
         CREATE VIRTUAL TABLE IF NOT EXISTS fs_content_fts USING fts5(
-            node_id UNINDEXED,
-            chunk_id UNINDEXED,
-            path,
-            name,
-            chunk_text
+            node_id UNINDEXED, chunk_id UNINDEXED, path, name, chunk_text
         );
     `);
 }
 
-function refreshFtsTables(db) {
-    // Check if FTS is out of sync
-    const lastFtsSync = db.prepare("SELECT value FROM pipeline_meta WHERE key = 'last_fts_sync'").get()?.value;
-    const lastNodeUpdate = db.prepare("SELECT MAX(recorded_at) as max_at FROM fs_nodes").get()?.max_at;
+function refreshFts(db) {
+    const lastSync = db.prepare("SELECT value FROM pipeline_meta WHERE key = 'last_fts_sync'").get()?.value;
+    const lastUpdate = db.prepare("SELECT MAX(recorded_at) AS t FROM fs_nodes").get()?.t;
 
-    if (lastFtsSync && lastNodeUpdate && Number(lastFtsSync) >= Number(lastNodeUpdate)) {
-        return; // Already in sync
-    }
+    if (lastSync && lastUpdate && Number(lastSync) >= Number(lastUpdate)) return;
 
-    const tx = db.transaction(() => {
+    db.transaction(() => {
         db.prepare("DELETE FROM fs_nodes_fts").run();
         db.prepare("DELETE FROM fs_content_fts").run();
 
         db.prepare(`
             INSERT INTO fs_nodes_fts (node_id, path, name, extension, summary)
-            SELECT n.id, n.path, n.name, COALESCE(n.extension, ''), COALESCE(m.summary, '')
+            SELECT n.id, n.path, n.name, COALESCE(n.extension,''), COALESCE(m.summary,'')
             FROM fs_nodes n
             LEFT JOIN fs_metadata m ON m.node_id = n.id
             WHERE n.is_deleted = 0
@@ -223,419 +158,369 @@ function refreshFtsTables(db) {
             WHERE n.is_deleted = 0
         `).run();
 
-        db.prepare("INSERT OR REPLACE INTO pipeline_meta (key, value) VALUES ('last_fts_sync', ?)").run(String(Date.now()));
-    });
-    tx();
+        db.prepare("INSERT OR REPLACE INTO pipeline_meta (key,value) VALUES ('last_fts_sync',?)").run(String(Date.now()));
+    })();
 }
 
-async function retrieve(db, analysis) {
-    const paths = [];
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
 
-    paths.push(Promise.resolve({ name: "structural", results: structuralSearch(db, analysis) }));
-
-    if (analysis.keywords.length > 0) {
-        paths.push(Promise.resolve({ name: "keyword", results: keywordSearch(db, analysis.keywords) }));
-    }
-
-    if (analysis.intent.all.includes("topic_search") || analysis.keywords.length === 0) {
-        paths.push(withTimeout(semanticSearch(db, analysis.original), VECTOR_TIMEOUT_MS, {
-            name: "semantic",
-            results: [],
-            timedOut: true,
-        }));
-    }
-
-    const settled = await Promise.allSettled(paths);
-    return {
-        paths: settled
-            .filter((item) => item.status === "fulfilled")
-            .map((item) => item.value),
-    };
-}
-
-function structuralSearch(db, analysis) {
-    const clauses = [];
-    const params = {};
-
-    for (const [index, value] of analysis.filenameMatches.entries()) {
-        clauses.push(`(n.name LIKE @file${index} OR n.path LIKE @file${index})`);
-        params[`file${index}`] = `%${value}%`;
-    }
-
-    for (const [index, ext] of analysis.entities.extensions.entries()) {
-        clauses.push(`n.extension = @ext${index}`);
-        params[`ext${index}`] = ext;
-    }
-
-    for (const [index, dir] of analysis.entities.dirs.entries()) {
-        clauses.push(`n.path LIKE @dir${index}`);
-        params[`dir${index}`] = `%${dir}%`;
-    }
-
-    if (clauses.length === 0 && analysis.intent.primary === "find_file") {
-        analysis.keywords.slice(0, 4).forEach((keyword, index) => {
-            clauses.push(`(n.name LIKE @kw${index} OR n.path LIKE @kw${index})`);
-            params[`kw${index}`] = `%${keyword}%`;
-        });
-    }
-
-    if (clauses.length === 0) return [];
-
-    return db.prepare(`
-        SELECT n.id AS node_id, n.path, n.name, n.extension, n.parent_path,
-               n.modified_ts, n.last_accessed_ts, n.is_deleted, n.deleted_ts,
-               m.summary, 0.75 AS score, 'structural' AS source
-        FROM fs_nodes n
-        LEFT JOIN fs_metadata m ON m.node_id = n.id
-        WHERE ${clauses.join(" OR ")}
-        ORDER BY n.is_deleted ASC, n.last_accessed_ts DESC, n.modified_ts DESC
-        LIMIT 25
-    `).all(params);
-}
-
-function keywordSearch(db, keywords) {
-    const match = buildFtsQuery(keywords);
-    if (!match) return [];
+/**
+ * Main entry point. Accepts a raw user query and returns a structured response.
+ *
+ * @param {string} query
+ * @returns {Promise<PipelineResponse>}
+ */
+export async function answerQuery(query) {
+    const db = openDb();
 
     try {
-        const nodeRows = db.prepare(`
-            SELECT node_id, path, name, bm25(fs_nodes_fts) AS raw_rank, snippet(fs_nodes_fts, 4, '', '', '...', 12) AS passage
-            FROM fs_nodes_fts
-            WHERE fs_nodes_fts MATCH @match
-            ORDER BY raw_rank
-            LIMIT 20
-        `).all({ match });
+        ensureTables(db);
+        refreshFts(db);
 
-        const chunkRows = db.prepare(`
-            SELECT node_id, path, name, bm25(fs_content_fts) AS raw_rank, snippet(fs_content_fts, 4, '', '', '...', 18) AS passage
-            FROM fs_content_fts
-            WHERE fs_content_fts MATCH @match
-            ORDER BY raw_rank
-            LIMIT 20
-        `).all({ match });
+        // Phase 1 — LLM query planner
+        const plan = await planQuery(query);
 
-        return [...nodeRows, ...chunkRows].map((row) => ({
-            ...row,
-            score: 1 / (1 + Math.abs(row.raw_rank || 0)),
-            source: "keyword",
-        }));
-    } catch (_) {
-        return [];
-    }
-}
+        // Phase 2 — Executor (retrieval + fusion + hydration)
+        const { candidates, confidence } = await execute(plan, db);
 
-async function semanticSearch(db, query) {
-    let embedding;
-    try {
-        const res = await backendRequest("/file-system/embed", "POST", { text: query });
-        if (!res.ok) return { name: "semantic", results: [] };
-        const raw = await res.json();
-        embedding = Array.isArray(raw[0]) ? raw[0] : raw;
-    } catch (_) {
-        return { name: "semantic", results: [] };
-    }
+        // Phase 3 — Answer LLM
+        const answer = await generateAnswer(plan, confidence, candidates);
 
-    const embeddingBlob = Buffer.from(new Float32Array(embedding).buffer);
-
-    // Try using sqlite-vec if available for faster search
-    if (db.vec_loaded) {
-        try {
-            const results = db.prepare(`
-                SELECT n.id AS node_id, n.path, n.name, n.parent_path, n.modified_ts,
-                       n.last_accessed_ts, n.is_deleted, n.deleted_ts, m.summary,
-                       1 - vec_distance_cosine(m.embedding, ?) AS score, 'semantic' AS source
-                FROM fs_metadata m
-                JOIN fs_nodes n ON n.id = m.node_id
-                WHERE m.embedding IS NOT NULL
-                ORDER BY score DESC
-                LIMIT 40
-            `).all(embeddingBlob);
-            
-            if (results.length > 0) return { name: "semantic", results };
-        } catch (e) {
-            // Fallback to JS if sqlite-vec query fails
-        }
-    }
-
-    const metadataRows = db.prepare(`
-        SELECT n.id AS node_id, n.path, n.name, n.parent_path, n.modified_ts,
-               n.last_accessed_ts, n.is_deleted, n.deleted_ts, m.summary, m.embedding
-        FROM fs_metadata m
-        JOIN fs_nodes n ON n.id = m.node_id
-        WHERE m.embedding IS NOT NULL
-        LIMIT 50000
-    `).all();
-
-    const fileResults = metadataRows
-        .map((row) => ({ ...row, score: cosineSimilarity(embedding, blobToFloatArray(row.embedding)), source: "semantic" }))
-        .filter((row) => Number.isFinite(row.score))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 30);
-
-    if ((fileResults[0]?.score ?? 0) >= 0.5) {
-        return { name: "semantic", results: fileResults };
-    }
-
-    const ids = fileResults.slice(0, 30).map((row) => row.node_id);
-    if (ids.length === 0) return { name: "semantic", results: fileResults };
-
-    const placeholders = ids.map((_, index) => `@id${index}`).join(",");
-    const params = Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
-    const chunkRows = db.prepare(`
-        SELECT n.id AS node_id, n.path, n.name, n.parent_path, n.modified_ts,
-               n.last_accessed_ts, n.is_deleted, n.deleted_ts, m.summary,
-               c.chunk_text AS passage, c.importance_score, c.embedding
-        FROM fs_chunks c
-        JOIN fs_nodes n ON n.id = c.node_id
-        LEFT JOIN fs_metadata m ON m.node_id = n.id
-        WHERE c.embedding IS NOT NULL AND c.node_id IN (${placeholders})
-    `).all(params);
-
-    const chunkResults = chunkRows
-        .map((row) => ({ ...row, score: cosineSimilarity(embedding, blobToFloatArray(row.embedding)), source: "semantic" }))
-        .filter((row) => Number.isFinite(row.score))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 25);
-
-    return { name: "semantic", results: mergeByBestScore([...fileResults, ...chunkResults]) };
-}
-
-function buildFtsQuery(keywords) {
-    return keywords
-        .map((keyword) => keyword.replace(/["*]/g, "").trim())
-        .filter(Boolean)
-        .map((keyword) => `"${keyword}"*`)
-        .join(" OR ");
-}
-
-function fuseResults(paths) {
-    const byNode = new Map();
-
-    for (const pathResult of paths) {
-        const results = pathResult.results || [];
-        results.forEach((result, index) => {
-            const nodeId = result.node_id;
-            if (!nodeId) return;
-            const existing = byNode.get(nodeId) || {
-                node_id: nodeId,
-                rrf: 0,
-                pathCount: 0,
-                best: result,
-                sources: [],
-            };
-            existing.rrf += 1 / (RRF_K + index + 1);
-            existing.pathCount += 1;
-            existing.sources.push(pathResult.name);
-            if ((result.score ?? 0) > (existing.best.score ?? 0)) existing.best = result;
-            byNode.set(nodeId, existing);
-        });
-    }
-
-    return [...byNode.values()]
-        .map((item) => {
-            const recency = normalizeRecency(item.best.last_accessed_ts || item.best.modified_ts);
-            const deletedPenalty = item.best.is_deleted ? 0.85 : 1;
-            const importance = item.best.importance_score ?? 0.5;
-            return {
-                ...item.best,
-                fused_score: (item.rrf + recency * 0.003 + importance * 0.002) * deletedPenalty,
-                matched_paths: [...new Set(item.sources)],
-            };
-        })
-        .sort((a, b) => b.fused_score - a.fused_score);
-}
-
-function hydrateCandidates(db, fused) {
-    if (fused.length === 0) return [];
-    const getBestChunk = db.prepare(`
-        SELECT chunk_text
-        FROM fs_chunks
-        WHERE node_id = ?
-        ORDER BY importance_score DESC, chunk_index ASC
-        LIMIT 1
-    `);
-
-    return fused.map((item) => {
-        const chunk = item.passage ? null : getBestChunk.get(item.node_id);
         return {
-            ...item,
-            summary: item.summary || "Indexed file with no summary available yet.",
-            passage: item.passage || chunk?.chunk_text || "",
+            success: true,
+            answer,
+            confidence: confidence.level,
+            intent: plan.intent,
+            strategy: plan.strategy,
+            time_range: plan.time_range,
+            plan_source: plan._source,
         };
+    } catch (err) {
+        return {
+            success: false,
+            error: err.message,
+            answer: buildEmptyAnswer("Sorry, an internal error occurred while searching your BrainOS index."),
+            confidence: "low",
+            intent: "topic_search",
+        };
+    } finally {
+        db.close();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Answer generation
+// ---------------------------------------------------------------------------
+
+/**
+ * Detect if the user wants a brief response.
+ * Brief mode = shorter paragraphs, fewer references, no deep elaboration.
+ */
+function isBriefQuery(query) {
+    return /\b(brief|briefly|quick|quickly|short|just|summary|summarise|summarize|tldr|tl;dr|in short|in brief)\b/i.test(query);
+}
+
+/**
+ * Build the numbered reference index from hydrated candidates.
+ * Keys are "ref:1", "ref:2", ... in priority order:
+ *   sessions first (highest context value), then files, terminal, browser.
+ * Returns { refIndex, refMap } where:
+ *   refIndex = { "ref:1": ReferenceObject, ... }  — sent to the LLM
+ *   refMap   = same object                         — attached to the response
+ */
+function buildReferenceIndex(candidates) {
+    const refIndex = {};
+    let counter = 1;
+
+    for (const s of candidates.sessions.slice(0, ANSWER_TOP_SESSIONS)) {
+        refIndex[`ref:${counter++}`] = {
+            type: "session",
+            session_id: s.id ?? null,
+            title: s.title ?? "",
+            summary: s.summary ?? "",
+            session_type: s.session_type ?? "mixed",
+            dominant_app: s.dominant_app ?? "",
+            started_at: s.started_at ?? null,
+            ended_at: s.ended_at ?? null,
+            duration_ms: s.duration_ms ?? null,
+        };
+    }
+
+    for (const f of candidates.files.slice(0, ANSWER_TOP_FILES)) {
+        refIndex[`ref:${counter++}`] = {
+            type: "file",
+            node_id: f.node_id,
+            path: f.path,
+            name: f.name,
+            summary: f.summary ?? "",
+            modified_ts: f.modified_ts ?? null,
+        };
+    }
+
+    for (const e of candidates.terminalEvents.slice(0, ANSWER_TOP_TERMINAL)) {
+        refIndex[`ref:${counter++}`] = {
+            type: "terminal",
+            id: e.id ?? null,
+            command: e.command ?? "",
+            cwd: e.cwd ?? "",
+            exit_code: e.exit_code ?? "0",
+            timestamp_ms: e.timestamp_ms ?? null,
+        };
+    }
+
+    for (const b of candidates.browserEvents.slice(0, ANSWER_TOP_BROWSER)) {
+        refIndex[`ref:${counter++}`] = {
+            type: "browser",
+            id: b.id ?? null,
+            title: b.title ?? "",
+            url: b.url ?? "",
+            duration: b.duration ?? null,
+            timestamp_ms: b.timestamp_ms ?? null,
+        };
+    }
+
+    return refIndex;
+}
+
+/**
+ * Calls the answer LLM with the retrieved candidates.
+ * Returns a structured AnswerPayload with cited prose paragraphs.
+ * Falls back to a local deterministic payload on failure.
+ */
+async function generateAnswer(plan, confidence, candidates) {
+    const hasAnything =
+        candidates.files.length > 0 ||
+        candidates.sessions.length > 0 ||
+        candidates.terminalEvents.length > 0 ||
+        candidates.browserEvents.length > 0;
+
+    if (!hasAnything) {
+        return buildEmptyAnswer(`I couldn't find anything matching "${plan.original}" in your BrainOS index.`);
+    }
+
+    const brief = isBriefQuery(plan.original);
+    const refIndex = buildReferenceIndex(candidates);
+    const context = buildAnswerContext(plan, confidence, candidates, refIndex, brief);
+
+    try {
+        const res = await backendRequest("/file-system/answer", "POST", {
+            system: ANSWER_SYSTEM_PROMPT,
+            message: context,
+        });
+
+        if (res.ok) {
+            const raw = await res.json();
+            const text = raw.answer ?? raw.text ?? "";
+            const parsed = parseAnswerJson(text);
+            if (parsed) {
+                // Attach the full reference index built here — LLM only writes ref keys,
+                // not the full objects, so we merge the two.
+                parsed.references = refIndex;
+                return parsed;
+            }
+        }
+    } catch {
+        // Fall through to local answer
+    }
+
+    return buildLocalAnswer(plan, confidence, candidates, refIndex, brief);
+}
+
+/**
+ * System prompt for the answer LLM.
+ * Must return ONLY the JSON answer payload — no prose, no fences.
+ */
+const ANSWER_SYSTEM_PROMPT = `
+You are BrainOS, a personal AI memory assistant. You answer questions about
+the user's own files, coding sessions, terminal activity, and browser history.
+
+You will receive a JSON block with:
+- query, intent, response_mode ("detailed" or "brief"), time_range
+- references: a numbered map of every retrieved item, keyed "ref:1", "ref:2", ...
+- files with summaries and content passages
+- sessions with titles and summaries
+- terminal commands
+- browser events
+
+YOUR OUTPUT must be a single JSON object in this exact shape — no preamble, no fences:
+
+{
+  "response_type": "detailed" | "brief",
+  "paragraphs": [
+    {
+      "text": "Flowing prose paragraph. Cite specific facts inline using [ref:N] immediately after the claim. Example: 'You were editing the auth module [ref:3] and ran the migration script [ref:7] around 3pm.'",
+      "refs": ["ref:3", "ref:7"]
+    }
+  ],
+  "references": {},
+  "confidence": "high" | "medium" | "low",
+  "empty": false
+}
+
+CITATION RULES:
+- Place [ref:N] inline, immediately after the specific fact it supports.
+  Example: "You opened auth.ts [ref:2] and ran npm install [ref:5]."
+- At the end of each paragraph, the "refs" array must list every ref used
+  in that paragraph — these drive the paragraph-footer chips in the UI.
+- Only cite ref keys that exist in the provided references map. Never invent refs.
+- Every retrieved item should be cited at least once across the response.
+  Do not silently ignore retrieved data.
+- Do not repeat the same ref more than twice in the entire response.
+
+PROSE RULES:
+- Write in second person ("You were working on...", "It looks like you...").
+- detailed mode: 3–5 paragraphs, each covering a distinct aspect of the answer
+  (what was worked on, which files changed, what commands were run, what was browsed).
+  Each paragraph should be 2–5 sentences.
+- brief mode: 1–2 paragraphs maximum, only the most important facts, fewer refs.
+- Never use bullet points, lists, or headers inside paragraph text.
+- Do not reproduce file paths or commands verbatim in prose — refer to them
+  naturally ("the auth module", "the migration script") and let the ref chip
+  carry the exact detail.
+- If evidence is sparse or confidence is low, say so honestly in the first paragraph.
+
+OUTPUT RULES:
+- "references" in your output must be an empty object {} — the backend fills it.
+- "response_type" must match the response_mode you were given.
+- Return ONLY the JSON. No markdown, no explanation, no code fences.
+`.trim();
+
+/**
+ * Serialise context for the answer LLM.
+ * The LLM receives the reference index so it knows what ref keys exist
+ * and what each one contains (for writing natural prose about them).
+ */
+function buildAnswerContext(plan, confidence, candidates, refIndex, brief) {
+    return JSON.stringify({
+        query: plan.original,
+        intent: plan.intent,
+        response_mode: brief ? "brief" : "detailed",
+        time_range: plan.time_range,
+        confidence: confidence.level,
+        references: refIndex,
+        // Also pass file passages separately so the LLM can write about content
+        file_passages: candidates.files.slice(0, ANSWER_TOP_FILES).map((f) => ({
+            name: f.name,
+            passages: f.chunks.slice(0, 2),
+        })),
     });
 }
 
-function assessConfidence(results) {
-    if (results.length === 0) return { level: "low", score: 0 };
-
-    const top = results[0].fused_score;
-    const second = results[1]?.fused_score ?? 0;
-    const gap = top - second;
-    const topDirs = results.slice(0, 5).map((row) => projectKey(row.path));
-    const dominantCount = Math.max(...Object.values(countBy(topDirs)));
-    const coherence = dominantCount / Math.min(results.length, 5);
-    const pathCount = results[0].matched_paths?.length ?? 1;
-    const score = top + gap + coherence * 0.01 + pathCount * 0.004;
-
-    if ((pathCount > 1 && coherence >= 0.5) || (gap > 0.006 && coherence >= 0.6)) {
-        return { level: "high", score };
-    }
-    if (top > 0.012 || coherence >= 0.4) return { level: "medium", score };
-    return { level: "low", score };
-}
-
-async function generateAnswer(analysis, confidence, candidates, expanded) {
-    if (candidates.length === 0) {
-        return "I couldn't find a confident match in your indexed files.";
-    }
-
-    const payload = {
-        query: analysis.original,
-        intent: analysis.intent.primary,
-        confidence,
-        expanded,
-        time_range: null,
-        results: candidates.map(toSource),
-    };
-
+/**
+ * Strip markdown fences and parse the answer JSON.
+ */
+function parseAnswerJson(text) {
     try {
-        const res = await backendRequest("/file-system/answer", "POST", payload);
-        if (res.ok) {
-            const json = await res.json();
-            if (json.answer) return json.answer;
+        const cleaned = String(text || "")
+            .replace(/^```(?:json)?\s*/i, "")
+            .replace(/\s*```$/i, "")
+            .trim();
+        const parsed = JSON.parse(cleaned);
+        if (!Array.isArray(parsed.paragraphs) || parsed.paragraphs.length === 0) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Local deterministic fallback — used when the LLM answer call fails.
+ * Produces the same JSON shape so the UI never needs to special-case it.
+ */
+function buildLocalAnswer(plan, confidence, candidates, refIndex, brief) {
+    const topFile = candidates.files[0];
+    const topSession = candidates.sessions[0];
+    const paragraphs = [];
+
+    // Find ref keys for the most important items
+    const sessionRef = Object.entries(refIndex).find(([, v]) => v.type === "session")?.[0];
+    const fileRef = Object.entries(refIndex).find(([, v]) => v.type === "file")?.[0];
+    const terminalRef = Object.entries(refIndex).find(([, v]) => v.type === "terminal")?.[0];
+
+    if (plan.intent === "recall_activity" && topSession) {
+        const when = plan.time_range?.label ?? "recently";
+        const sessionCite = sessionRef ? ` ${sessionRef}` : "";
+        let text = `${when}, you had a ${topSession.session_type || "work"} session titled "${topSession.title || "untitled"}"${sessionCite}.`;
+        if (topSession.dominant_app) text += ` You were primarily working in ${topSession.dominant_app}.`;
+        const refs = sessionRef ? [sessionRef] : [];
+
+        if (!brief && candidates.terminalEvents.length > 0 && terminalRef) {
+            text += ` There were ${candidates.terminalEvents.length} terminal commands recorded during that window ${terminalRef}.`;
+            refs.push(terminalRef);
         }
-    } catch (_) {
-        // Fall through to local deterministic answer.
-    }
 
-    return localAnswer(analysis, confidence, candidates);
-}
+        paragraphs.push({ text, refs });
 
-function localAnswer(analysis, confidence, candidates) {
-    const lead = confidence === "low"
-        ? "I couldn't find a confident match, but the closest result is"
-        : analysis.intent.primary === "find_file"
-            ? "The best match is"
-            : "The strongest match I found is";
-    const top = candidates[0];
-    return `${lead} ${top.path}. ${top.summary}`;
-}
-
-function validateAnswer(answer, confidence, sources) {
-    let cleaned = String(answer || "").trim();
-    if (!cleaned) return localAnswer({ intent: { primary: "topic_search" } }, confidence, sources);
-
-    const sourceText = sources.map((source) => `${source.path} ${source.name}`).join("\n").toLowerCase();
-    const mentionedFiles = cleaned.match(/\b[\w .-]+\.[a-z0-9]{1,10}\b/gi) || [];
-    for (const file of mentionedFiles) {
-        if (!sourceText.includes(file.toLowerCase())) {
-            cleaned = cleaned.replaceAll(file, "a file outside the retrieved sources");
+        if (!brief && topFile && fileRef) {
+            paragraphs.push({
+                text: `The most relevant file from that session appears to be ${topFile.name} ${fileRef}.${topFile.summary ? " " + topFile.summary : ""}`,
+                refs: [fileRef],
+            });
         }
+    } else if (topFile) {
+        const cite = fileRef ? ` ${fileRef}` : "";
+        const verb = confidence.level === "low" ? "The closest match I found is" : "The most relevant file is";
+        let text = `${verb} ${topFile.name}${cite}.`;
+        if (topFile.summary) text += ` ${topFile.summary}`;
+        const refs = fileRef ? [fileRef] : [];
+        paragraphs.push({ text, refs });
+    } else {
+        paragraphs.push({
+            text: `I searched your BrainOS index but couldn't find a confident match for "${plan.original}". Try rephrasing or broadening the query.`,
+            refs: [],
+        });
     }
 
-    if (confidence === "low" && /^(the|your|you were|it is|it's)\b/i.test(cleaned)) {
-        cleaned = `I couldn't find a confident match. ${cleaned}`;
-    }
-
-    return cleaned;
-}
-
-function expandKeywords(keywords) {
-    const expanded = new Set(keywords);
-    for (const keyword of keywords) {
-        for (const synonym of DOMAIN_SYNONYMS[keyword] || []) expanded.add(synonym);
-    }
-    return [...expanded].slice(0, 18);
-}
-
-function mergeByBestScore(results) {
-    const map = new Map();
-    for (const row of results) {
-        const existing = map.get(row.node_id);
-        if (!existing || row.score > existing.score) map.set(row.node_id, row);
-    }
-    return [...map.values()].sort((a, b) => b.score - a.score);
-}
-
-function blobToFloatArray(blob) {
-    if (!blob) return [];
-    const buffer = Buffer.isBuffer(blob) ? blob : Buffer.from(blob);
-    return new Float32Array(buffer.buffer, buffer.byteOffset, Math.floor(buffer.byteLength / 4));
-}
-
-function cosineSimilarity(a, b) {
-    const length = Math.min(a.length, b.length);
-    if (!length) return 0;
-    let dot = 0;
-    let aNorm = 0;
-    let bNorm = 0;
-    for (let i = 0; i < length; i++) {
-        dot += a[i] * b[i];
-        aNorm += a[i] * a[i];
-        bNorm += b[i] * b[i];
-    }
-    if (!aNorm || !bNorm) return 0;
-    return dot / (Math.sqrt(aNorm) * Math.sqrt(bNorm));
-}
-
-function normalizeRecency(timestamp) {
-    if (!timestamp) return 0;
-    const ageDays = Math.max(0, (Date.now() - Number(timestamp)) / 86400000);
-    return 1 / (1 + ageDays);
-}
-
-function projectKey(filePath) {
-    const parts = String(filePath || "").split(/[\\/]+/).filter(Boolean);
-    return parts.length >= 2 ? parts.slice(0, -1).pop() : parts[0] || "";
-}
-
-function countBy(values) {
-    return values.reduce((acc, value) => {
-        acc[value] = (acc[value] || 0) + 1;
-        return acc;
-    }, {});
-}
-
-function toSearchResult(item) {
     return {
-        id: item.node_id,
-        title: item.name || path.basename(item.path || ""),
-        path: item.path,
-        summary: item.summary,
-        similarity: Number((item.fused_score || item.score || 0).toFixed(4)),
-        confidence: item.matched_paths?.join(", ") || item.source || "local",
+        response_type: brief ? "brief" : "detailed",
+        paragraphs,
+        references: refIndex,
+        confidence: confidence.level,
+        empty: false,
     };
 }
 
-function toSource(item) {
+function buildEmptyAnswer(message) {
     return {
-        path: item.path,
-        name: item.name || path.basename(item.path || ""),
-        summary: item.summary,
-        last_accessed: formatRelativeTime(item.last_accessed_ts || item.modified_ts),
-        deleted: Boolean(item.is_deleted),
-        deleted_at: item.deleted_ts ? new Date(item.deleted_ts).toISOString() : null,
-        passage: String(item.passage || "").slice(0, 700),
-        score: item.fused_score || item.score || 0,
+        response_type: "brief",
+        paragraphs: [{ text: message, refs: [] }],
+        references: {},
+        confidence: "low",
+        empty: true,
     };
 }
 
-function formatRelativeTime(timestamp) {
-    if (!timestamp) return "unknown";
-    const diff = Date.now() - Number(timestamp);
-    const minutes = Math.floor(diff / 60000);
-    if (minutes < 1) return "just now";
-    if (minutes < 60) return `${minutes} minutes ago`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours} hours ago`;
-    const days = Math.floor(hours / 24);
-    if (days < 30) return `${days} days ago`;
-    return new Date(Number(timestamp)).toLocaleDateString();
-}
+/**
+ * @typedef {Object} PipelineResponse
+ * @property {boolean} success
+ * @property {AnswerPayload} answer
+ * @property {'high'|'medium'|'low'} confidence
+ * @property {string} intent
+ * @property {string} strategy
+ * @property {{ from_ms: number, to_ms: number, label: string }|null} time_range
+ * @property {'llm'|'fallback'} plan_source
+ * @property {string} [error]
+ */
 
-function withTimeout(promise, ms, fallback) {
-    return Promise.race([
-        promise,
-        new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
-    ]);
-}
+/**
+ * @typedef {Object} AnswerPayload
+ * @property {'detailed'|'brief'} response_type
+ * @property {{ text: string, refs: string[] }[]} paragraphs
+ *   Each paragraph's text contains inline [ref:N] tokens.
+ *   The refs array lists every ref used in that paragraph (for footer chips).
+ * @property {Object.<string, ReferenceObject>} references
+ *   Flat map of all cited sources, keyed by "ref:N".
+ * @property {'high'|'medium'|'low'} confidence
+ * @property {boolean} empty
+ */
+
+/**
+ * @typedef {Object} ReferenceObject
+ * @property {'file'|'session'|'terminal'|'browser'} type
+ * — file:    { node_id, path, name, summary, modified_ts }
+ * — session: { session_id, title, summary, session_type, dominant_app, started_at, ended_at, duration_ms }
+ * — terminal:{ id, command, cwd, exit_code, timestamp_ms }
+ * — browser: { id, title, url, duration, timestamp_ms }
+ */

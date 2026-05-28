@@ -36,3 +36,12 @@ class QueryAnswerRequest(BaseModel):
 
 class QueryAnswerResponse(BaseModel):
     answer: str
+
+# ── Generic LLM proxy schemas (used by pipeline /plan and /answer) ──────────
+
+class LLMProxyRequest(BaseModel):
+    system: str
+    message: str
+
+class LLMProxyResponse(BaseModel):
+    answer: str
