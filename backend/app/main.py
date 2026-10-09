@@ -9,16 +9,7 @@ from app.api.v1.timeline import router as timeline_router
 from fastapi.middleware.cors import CORSMiddleware
 
 
-from contextlib import asynccontextmanager
-from app.core.rag_database import init_db
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Initialize the local SQLite and Chroma databases on startup
-    await init_db()
-    yield
-
-app = FastAPI(lifespan=lifespan)
+app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,

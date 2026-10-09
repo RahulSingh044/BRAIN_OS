@@ -94,6 +94,17 @@ export default function HomePage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
+  // Reset search state on "New Query" click from sidebar
+  useEffect(() => {
+    const handleNewQueryEvent = () => {
+      clear();
+    };
+    window.addEventListener("brainos:new-query", handleNewQueryEvent);
+    return () => {
+      window.removeEventListener("brainos:new-query", handleNewQueryEvent);
+    };
+  }, [clear]);
+
   const suggestions = [
     "What did I work on yesterday?",
     "Find my React components",
@@ -107,7 +118,7 @@ export default function HomePage() {
   return (
     <div className="flex-1 flex flex-col bg-[#0a0c10]/50 backdrop-blur-md overflow-hidden">
       {/* Radial ambient glow */}
-      <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[400px] bg-[radial-gradient(ellipse_at_center,rgba(20,80,80,0.12)_0%,transparent_70%)] pointer-events-none" />
+      <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-150 h-100 bg-[radial-gradient(ellipse_at_center,rgba(20,80,80,0.12)_0%,transparent_70%)] pointer-events-none" />
 
       {/* ── Chat thread area ── */}
       <div
@@ -150,7 +161,7 @@ export default function HomePage() {
               ].map(({ icon: Icon, label }) => (
                 <div
                   key={label}
-                  className="flex items-center gap-2 rounded-xl border border-white/5 bg-white/[0.02] px-4 py-3 text-xs text-zinc-600"
+                  className="flex items-center gap-2 rounded-xl border border-white/5 bg-white/2 px-4 py-3 text-xs text-zinc-600"
                 >
                   <Icon className="w-3.5 h-3.5 text-zinc-700" />
                   {label}

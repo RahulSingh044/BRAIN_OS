@@ -14,12 +14,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     logout: () => ipcRenderer.invoke("auth:clear"),
   },
 
-  // Oauth: {
-  //   google: () => ipcRenderer.invoke("auth:google"),
-  //   onGoogleSuccess: (callback) =>
-  //     ipcRenderer.on("auth:google-success", (_, data) => callback(data))
-  // },
-
   user: {
     save: (user) => ipcRenderer.invoke("user:save", user),
     get: () => ipcRenderer.invoke("user:get"),
@@ -75,12 +69,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   search: {
-    query: (query) => ipcRenderer.invoke("search:query", { query }),
+    query: (query, chatId) => ipcRenderer.invoke("search:query", { query, chatId }),
     newChat: () => ipcRenderer.invoke("search:new-chat"),
   },
 
   shell: {
     openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   },
+
+  chats: {
+    newChat: (userId, title) => ipcRenderer.invoke("chats:new-chat", { userId, title }),
+    createWithFirstMessage: (userId, content) => ipcRenderer.invoke("chats:create-with-first-message", { userId, content }),
+    saveMessage: (chatId, role, content) => ipcRenderer.invoke("chats:save-message", { chatId, role, content }),
+    getRecentChats: (userId) => ipcRenderer.invoke("chats:get-recent-chats", userId),
+    getAllChats: (userId, cursor, limit) => ipcRenderer.invoke("chats:get-all-chats", userId, cursor, limit),
+    getChatById: (chatId) => ipcRenderer.invoke("chats:get-chat-by-id", chatId),
+  }
 
 });
