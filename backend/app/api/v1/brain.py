@@ -98,11 +98,28 @@ async def brain_update(req: UpdateRequest):
     import uuid
     
     try:
-        # Save the user's message to the DB first
+                # Save the user's message to the DB first
         conn = await get_sqlite()
         try:
-            # Ensure the chat exists
-            await conn.execute("INSERT OR IGNORE INTO chats (id, user_id, title) VALUES (?, ?, ?)", (req.chat_id, req.user_id, "New Chat"))
+            # Check if this is the first message in the chat
+            cursor = await conn.execute("SELECT COUNT(*) FROM messages WHERE chat_id = ?", (req.chat_id,))
+            msg_count = await cursor.fetchone()
+            
+            title = None
+            if msg_count[0] == 0:
+                from app.services.rag.llm.client import generate_chat_title
+                loop = get_event_loop()
+                try:
+                    title = await loop.run_in_executor(None, partial(generate_chat_title, req.message))
+                except Exception as e:
+                    logger.error(f"Title generation failed: {e}")
+                    title = "New Chat"
+                
+                # Update the existing chat row created by the JS frontend
+                await conn.execute("UPDATE chats SET title = ? WHERE id = ?", (title, req.chat_id))
+                # Just in case the frontend didn't create it, ensure it exists
+                await conn.execute("INSERT OR IGNORE INTO chats (id, user_id, title) VALUES (?, ?, ?)", (req.chat_id, req.user_id, title))
+
             # Save the user message
             await conn.execute("INSERT INTO messages (id, chat_id, role, content) VALUES (?, ?, 'user', ?)", (str(uuid.uuid4()), req.chat_id, req.message))
             await conn.commit()
@@ -121,7 +138,9 @@ async def brain_update(req: UpdateRequest):
             message="Update processed successfully",
             status_code=200
         )
-        return JSONResponse(status_code=200, content=success_res.to_dict())
+        res_dict = success_res.to_dict()
+        res_dict["title"] = title
+        return JSONResponse(status_code=200, content=res_dict)
     except Exception as e:
         logger.error("[brain/update] Failed to process memory: %s", e)
         error_res = ErrorState(success=False, message="Update failed", status_code=500, details=str(e))

@@ -49,3 +49,29 @@ def structured_call(prompt: str, schema_hint: str) -> dict:
         return json.loads(content[start:end + 1])
     except json.JSONDecodeError:
         return {}
+
+
+def generate_chat_title(message: str) -> str:
+    from groq import Groq
+    from app.core.config import settings
+    api_key = settings.GROQ_API_KEY
+    if not api_key:
+        return "New Chat"
+    client = Groq(api_key=api_key)
+    sys_prompt = "You are a helpful assistant. Generate a short, 3-5 word title for a chat session that starts with the following message. Do not include quotes or punctuation. Just return the title."
+    try:
+        completion = client.chat.completions.create(
+            model="qwen/qwen3.8-27b",
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": message}
+            ],
+            temperature=0.7,
+            max_tokens=15,
+        )
+        title = completion.choices[0].message.content.strip()
+        title = title.replace('"', '').replace("'", "")
+        return title if title else "New Chat"
+    except Exception as e:
+        print(f"Groq API error generating title: {e}")
+        return "New Chat"
