@@ -199,10 +199,8 @@ function refreshFts(db) {
  * @param {string} query
  * @returns {Promise<PipelineResponse>}
  */
-export async function answerQuery(query) {
-    if (!_currentChatId) {
-        _currentChatId = crypto.randomUUID();
-    }
+export async function answerQuery(query, passedChatId) {
+    if (passedChatId) { _currentChatId = passedChatId; } else if (!_currentChatId) { _currentChatId = crypto.randomUUID(); }
     
     // Ensure we have a persistent user_id. If not logged in, generate a permanent guest one.
     let userId = store.get('user')?.id;
@@ -216,6 +214,14 @@ export async function answerQuery(query) {
         user_id: userId,
         chat_id: _currentChatId,
         message: query
+    }).then(async res => {
+        if (res.ok) {
+            const data = await res.json();
+            if (data.title && _currentChatId) {
+                const ldb = openDb();
+                ldb.prepare("UPDATE chats SET title = ? WHERE id = ?").run(data.title, _currentChatId);
+            }
+        }
     }).catch(err => console.error("[BrainOS] Failed to update memory:", err));
 
     const db = openDb();
@@ -513,3 +519,5 @@ function buildEmptyAnswer(message) {
  * — terminal:{ id, command, cwd, exit_code, timestamp_ms }
  * — browser: { id, title, url, duration, timestamp_ms }
  */
+
+
