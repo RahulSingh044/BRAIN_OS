@@ -36,6 +36,19 @@ interface RecentChat {
   timestamp: string;
 }
 
+/** SQLite stores created_at as a UTC "YYYY-MM-DD HH:MM:SS" string. */
+function formatRelativeTime(createdAt?: string): string {
+  if (!createdAt) return "";
+  const then = new Date(createdAt.replace(" ", "T") + "Z").getTime();
+  if (Number.isNaN(then)) return "";
+  const diffSec = Math.max(0, (Date.now() - then) / 1000);
+  if (diffSec < 60) return "now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d`;
+  return `${Math.floor(diffSec / 604800)}w`;
+}
+
 const Sidebar = () => {
   const router = useRouter();
   const pathname = usePathname();
@@ -62,7 +75,12 @@ const Sidebar = () => {
     queryFn: async () => {
       const res = await window.electronAPI?.chats?.getRecentChats?.();
       if (res?.success && Array.isArray(res.chats)) {
-        return res.chats;
+        // DB returns { id, title, created_at }; the UI shows a relative timestamp.
+        return res.chats.map((c: any) => ({
+          id: c.id,
+          title: c.title || "Untitled chat",
+          timestamp: formatRelativeTime(c.created_at),
+        }));
       }
       return [];
     },

@@ -9,18 +9,23 @@ import {
 } from "../../lib/chats/dbclient.js";
 
 export function registerChatsIPC() {
-  ipcMain.handle("chats:new-chat", (_, { userId, title } = {}) => {
+  // User identity is owned by the main process (dbclient.getUserId() reads the
+  // logged-in user from electron-store). We deliberately ignore any userId the
+  // renderer passes so that chat *creation* and chat *retrieval* always agree —
+  // otherwise chats get created under one id (e.g. "guest") and listed under
+  // another, and the history list comes back empty.
+  ipcMain.handle("chats:new-chat", (_, { title } = {}) => {
     try {
-      const chatUUID = createChat({ userId, title });
+      const chatUUID = createChat({ title });
       return { success: true, chatUUID };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle("chats:create-with-first-message", (_, { userId, content } = {}) => {
+  ipcMain.handle("chats:create-with-first-message", (_, { content } = {}) => {
     try {
-      const { chatId, messageId } = createChatWithFirstMessage({ userId, content });
+      const { chatId, messageId } = createChatWithFirstMessage({ content });
       return { success: true, chatUUID: chatId, messageId };
     } catch (error) {
       return { success: false, error: error.message };

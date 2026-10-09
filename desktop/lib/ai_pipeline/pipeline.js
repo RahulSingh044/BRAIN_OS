@@ -8,6 +8,12 @@ import { planQuery, fallbackPlan } from "./planner.js";
 import { execute } from "./executor.js";
 import Store from "electron-store";
 import crypto from "crypto";
+import {
+    getRecentTranscript,
+    retrieveContext,
+    persistMemory,
+    updateChatTitle,
+} from "../chats/dbclient.js";
 
 // ---------------------------------------------------------------------------
 // Session State
@@ -19,6 +25,75 @@ export function resetChatSession() {
     _currentChatId = null;
     console.log("[BrainOS] Chat session reset. A new chat_id will be generated on the next query.");
 }
+
+/**
+ * Format locally-retrieved memories into the text block the answer LLM expects.
+ * Mirrors the string the backend used to build in retrieve_context.
+ */
+function buildMemoryBlock(m) {
+    if (!m) return "";
+    let block = "--- USER PERMANENT MEMORIES ---\n";
+    let has = false;
+    if (m.global_facts?.length) {
+        block += "Global Facts:\n" + m.global_facts.map((f) => `- ${f.content}`).join("\n") + "\n";
+        has = true;
+    }
+    if (m.chat_facts?.length) {
+        block += "Chat-Specific Facts:\n" + m.chat_facts.map((f) => `- ${f.content}`).join("\n") + "\n";
+        has = true;
+    }
+    if (m.episodes?.length) {
+        block += "Timeline Events:\n" + m.episodes.map((f) => `- ${f.content}`).join("\n") + "\n";
+        has = true;
+    }
+    if (m.working_memory) {
+        block += `Current Task: ${m.working_memory.active_task || "None"}\n`;
+        has = true;
+    }
+    return has ? block : "";
+}
+
+/** Flatten the structured answer payload into plain text for the stored transcript. */
+function flattenAnswer(answer) {
+    if (!answer) return "";
+    if (Array.isArray(answer.paragraphs)) {
+        return answer.paragraphs.map((p) => p.text).join("\n");
+    }
+    return typeof answer === "string" ? answer : "";
+}
+
+/**
+ * Background memory sync: send the latest exchange to /brain/update, then save
+ * the returned title + memory into the local store. Fire-and-forget — never
+ * blocks the answer shown to the user.
+ *
+ * Message persistence is owned by the renderer (useSearch.ts), which has already
+ * saved the user's message before answerQuery runs. The assistant's reply isn't
+ * saved yet at this point, so we append it to the transcript in-memory rather
+ * than reading it back from the DB.
+ */
+function syncMemory(userId, chatId, message, answerText) {
+    const recent_transcript = getRecentTranscript(chatId, 5);
+    // Only the current user message exists on the first turn => brand-new chat.
+    const newChat = recent_transcript.length <= 1;
+    recent_transcript.push({ role: "assistant", content: answerText });
+
+    backendRequest("/brain/update", "POST", {
+        user_id: userId,
+        chat_id: chatId,
+        message,
+        recent_transcript,
+        is_new_chat: newChat,
+    })
+        .then(async (res) => {
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.title) updateChatTitle(chatId, data.title);
+            if (data.memory) persistMemory(userId, chatId, data.memory);
+        })
+        .catch((err) => console.error("[BrainOS] Failed to update memory:", err));
+}
+
 // Constants
 // ---------------------------------------------------------------------------
 const ANSWER_TOP_FILES = 5;        // Max files sent to the answer LLM
@@ -201,7 +276,8 @@ function refreshFts(db) {
  */
 export async function answerQuery(query, passedChatId) {
     if (passedChatId) { _currentChatId = passedChatId; } else if (!_currentChatId) { _currentChatId = crypto.randomUUID(); }
-    
+    const chatId = _currentChatId;
+
     // Ensure we have a persistent user_id. If not logged in, generate a permanent guest one.
     let userId = store.get('user')?.id;
     if (!userId) {
@@ -209,20 +285,9 @@ export async function answerQuery(query, passedChatId) {
         store.set('user', { id: userId, name: "Guest" });
     }
 
-    // Fire the memory extraction to Python in the background
-    backendRequest("/brain/update", "POST", {
-        user_id: userId,
-        chat_id: _currentChatId,
-        message: query
-    }).then(async res => {
-        if (res.ok) {
-            const data = await res.json();
-            if (data.title && _currentChatId) {
-                const ldb = openDb();
-                ldb.prepare("UPDATE chats SET title = ? WHERE id = ?").run(data.title, _currentChatId);
-            }
-        }
-    }).catch(err => console.error("[BrainOS] Failed to update memory:", err));
+    // NOTE: chat + message persistence is owned by the renderer (useSearch.ts),
+    // which has already created the chat and saved the user's message before this
+    // runs. We must NOT save messages here or they'd be duplicated.
 
     const db = openDb();
 
@@ -231,14 +296,28 @@ export async function answerQuery(query, passedChatId) {
         migrateSchema(db);
         refreshFts(db);
 
+        // Retrieve memory context locally (replaces the server's retrieve_context).
+        let memoryBlock = "";
+        try {
+            const memories = await retrieveContext(userId, chatId, query);
+            memoryBlock = buildMemoryBlock(memories);
+        } catch (e) {
+            console.error("[BrainOS] retrieveContext failed:", e);
+        }
+
         // Phase 1 — LLM query planner
         const plan = await planQuery(query);
 
         // Phase 2 — Executor (retrieval + fusion + hydration)
         const { candidates, confidence } = await execute(plan, db);
 
-        // Phase 3 — Answer LLM (passing down IDs)
-        const answer = await generateAnswer(plan, confidence, candidates, userId, _currentChatId);
+        // Phase 3 — Answer LLM (with locally-retrieved memory context)
+        const answer = await generateAnswer(plan, confidence, candidates, memoryBlock);
+
+        // Background: extract memory from the latest exchange and save what comes back.
+        // The renderer persists the assistant message after we return; we pass the
+        // answer text so /update sees the complete transcript.
+        syncMemory(userId, chatId, query, flattenAnswer(answer));
 
         return {
             success: true,
@@ -341,7 +420,7 @@ function buildReferenceIndex(candidates) {
  * Returns a structured AnswerPayload with cited prose paragraphs.
  * Falls back to a local deterministic payload on failure.
  */
-async function generateAnswer(plan, confidence, candidates, userId, chatId) {
+async function generateAnswer(plan, confidence, candidates, memoryBlock = "") {
     const hasAnything =
         candidates.files.length > 0 ||
         candidates.sessions.length > 0 ||
@@ -354,14 +433,13 @@ async function generateAnswer(plan, confidence, candidates, userId, chatId) {
 
     const brief = isBriefQuery(plan.original);
     const refIndex = buildReferenceIndex(candidates);
-    const context = buildAnswerContext(plan, confidence, candidates, refIndex, brief);
+    const fsContext = buildAnswerContext(plan, confidence, candidates, refIndex, brief);
 
     try {
         const res = await backendRequest("/brain/answer", "POST", {
-            user_id: userId,
-            chat_id: chatId,
             prompt: plan.original,
-            context: context
+            data: fsContext,        // file-system candidates retrieved client-side
+            context: memoryBlock,   // memory block retrieved from the local RAG store
         });
 
         if (res.ok) {
