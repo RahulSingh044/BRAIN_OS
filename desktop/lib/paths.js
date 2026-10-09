@@ -25,6 +25,7 @@ export const PID_FILE = path.join(BRAINOS_DIR, "Logs", "agent.pid");
 export const READY_FILE = path.join(BRAINOS_DIR, "Logs", "agent.ready");
 export const LOG_FILE = path.join(BRAINOS_DIR, "Logs", "agent.log");
 export const DATABASE = path.join(BRAINOS_DIR, "Database", "brainos.db");
+export const RAG_DB = path.join(BRAINOS_DIR, "Database", "brainos_rag_chats.sqlite");
 export const MEMORY_SESSION = path.join(BRAINOS_DIR, "Memory");
 export const TRASH = path.join(BRAINOS_DIR, "Trash");
 
@@ -38,4 +39,6 @@ export function ensureBrainOsDir() {
     fs.mkdirSync(MEMORY_SESSION, { recursive: true });
     fs.mkdirSync(TRASH, { recursive: true });
 }
+
+
 
