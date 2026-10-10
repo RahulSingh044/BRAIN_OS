@@ -66,10 +66,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
   spotlight: {
     searchApps: (query) => ipcRenderer.invoke("spotlight:search-apps", query),
     executeApp: (app) => ipcRenderer.invoke("spotlight:execute-app", app),
+    // Fired by the main process each time the spotlight window is shown, so the
+    // renderer can start a fresh chat on every visit.
+    onReset: (cb) => {
+      const handler = () => cb();
+      ipcRenderer.on("spotlight:reset", handler);
+      return handler;
+    },
+    offReset: (handler) => {
+      if (handler) ipcRenderer.removeListener("spotlight:reset", handler);
+      else ipcRenderer.removeAllListeners("spotlight:reset");
+    },
   },
 
   search: {
-    query: (query, chatId) => ipcRenderer.invoke("search:query", { query, chatId }),
+    query: (query, chatId, brief) => ipcRenderer.invoke("search:query", { query, chatId, brief }),
     newChat: () => ipcRenderer.invoke("search:new-chat"),
   },
 

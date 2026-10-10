@@ -274,9 +274,11 @@ function refreshFts(db) {
  * @param {string} query
  * @returns {Promise<PipelineResponse>}
  */
-export async function answerQuery(query, passedChatId) {
+export async function answerQuery(query, passedChatId, options = {}) {
     if (passedChatId) { _currentChatId = passedChatId; } else if (!_currentChatId) { _currentChatId = crypto.randomUUID(); }
     const chatId = _currentChatId;
+    // Surfaces like Spotlight force short answers regardless of query wording.
+    const forceBrief = options.brief === true;
 
     // Ensure we have a persistent user_id. If not logged in, generate a permanent guest one.
     let userId = store.get('user')?.id;
@@ -312,7 +314,7 @@ export async function answerQuery(query, passedChatId) {
         const { candidates, confidence } = await execute(plan, db);
 
         // Phase 3 — Answer LLM (with locally-retrieved memory context)
-        const answer = await generateAnswer(plan, confidence, candidates, memoryBlock);
+        const answer = await generateAnswer(plan, confidence, candidates, memoryBlock, forceBrief);
 
         // Background: extract memory from the latest exchange and save what comes back.
         // The renderer persists the assistant message after we return; we pass the
@@ -420,7 +422,7 @@ function buildReferenceIndex(candidates) {
  * Returns a structured AnswerPayload with cited prose paragraphs.
  * Falls back to a local deterministic payload on failure.
  */
-async function generateAnswer(plan, confidence, candidates, memoryBlock = "") {
+async function generateAnswer(plan, confidence, candidates, memoryBlock = "", forceBrief = false) {
     const hasAnything =
         candidates.files.length > 0 ||
         candidates.sessions.length > 0 ||
@@ -431,7 +433,7 @@ async function generateAnswer(plan, confidence, candidates, memoryBlock = "") {
         return buildEmptyAnswer(`I couldn't find anything matching "${plan.original}" in your BrainOS index.`);
     }
 
-    const brief = isBriefQuery(plan.original);
+    const brief = forceBrief || isBriefQuery(plan.original);
     const refIndex = buildReferenceIndex(candidates);
     const fsContext = buildAnswerContext(plan, confidence, candidates, refIndex, brief);
 

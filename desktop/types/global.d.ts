@@ -197,6 +197,8 @@ declare global {
       spotlight: {
         searchApps: (query: string) => Promise<AppSearchResponse[]>
         executeApp: (app: any) => Promise<{ success: boolean; error?: string }>
+        onReset: (cb: () => void) => any
+        offReset: (handler?: any) => void
       }
 
       // =========================

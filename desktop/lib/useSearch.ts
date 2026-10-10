@@ -102,7 +102,11 @@ function parseSavedContent(raw: string): PipelineResponse | null {
   return null;
 }
 
-export function useSearch(initialChatId?: string | null) {
+export function useSearch(
+  initialChatId?: string | null,
+  options?: { brief?: boolean }
+) {
+  const brief = options?.brief ?? false;
   const [query, setQuery] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatId, setChatId] = useState<string | null>(initialChatId ?? null);
@@ -257,7 +261,7 @@ export function useSearch(initialChatId?: string | null) {
         window.dispatchEvent(new Event("brainos:chats-updated"));
       }
 
-      const ipcResult: PipelineResponse = await (window as any).electronAPI.search.query(queryString, activeChatId);
+      const ipcResult: PipelineResponse = await (window as any).electronAPI.search.query(queryString, activeChatId, brief);
       if (epoch !== conversationEpochRef.current) return;
 
       if (ipcResult.success) {
@@ -288,7 +292,7 @@ export function useSearch(initialChatId?: string | null) {
     } finally {
       if (epoch === conversationEpochRef.current) setIsLoading(false);
     }
-  }, [ensureChat, persistMessage]);
+  }, [ensureChat, persistMessage, brief]);
 
   const clear = useCallback(() => {
     conversationEpochRef.current += 1;
