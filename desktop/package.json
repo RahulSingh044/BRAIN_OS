@@ -14,6 +14,7 @@
     "dev": "next dev",
     "electron:dev": "wait-on http://localhost:3000 && electron .",
     "start": "concurrently -k -n NEXT,ELECTRON -c green,blue \"npm run dev\" \"npm run electron:dev\"",
+    "start:all": "concurrently -k -n BACKEND,NEXT,ELECTRON -c yellow,green,blue \"cd /d C:\\Users\\caili\\Desktop\\BrainOS\\BRAIN_OS\\backend && venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000\" \"npm run dev\" \"npm run electron:dev\"",
     "postinstall": "electron-builder install-app-deps",
     "build:next": "next build && node scripts/copy-standalone.js",
     "build": "npm run build:next",
