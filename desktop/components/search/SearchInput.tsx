@@ -36,7 +36,7 @@ export default function SearchInput({
   return (
     <div className="w-full relative group">
       {/* Ambient glow */}
-      <div className="absolute -inset-0.5 bg-gradient-to-r from-cyan-500/20 via-transparent to-cyan-500/10 rounded-2xl opacity-0 group-focus-within:opacity-100 transition-opacity duration-300 pointer-events-none blur-sm" />
+      <div className="absolute -inset-0.5 bg-linear-to-r from-cyan-500/20 via-transparent to-cyan-500/10 rounded-2xl opacity-0 group-focus-within:opacity-100 transition-opacity duration-300 pointer-events-none blur-sm" />
 
       <div
         className={cn(
@@ -46,14 +46,6 @@ export default function SearchInput({
             : "border-white/8 focus-within:border-cyan-500/40"
         )}
       >
-        {/* Left search icon */}
-        <Search
-          className={cn(
-            "shrink-0 w-5 h-5 transition-colors duration-200",
-            isLoading ? "text-cyan-400 animate-pulse" : "text-zinc-600 group-focus-within:text-cyan-400"
-          )}
-        />
-
         {/* Input */}
         <input
           ref={inputRef}
@@ -69,22 +61,6 @@ export default function SearchInput({
 
         {/* Right side controls */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Loading spinner */}
-          {isLoading && (
-            <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-          )}
-
-          {/* Clear button */}
-          {query && (
-            <button
-              onClick={onClear}
-              id="brain-search-clear"
-              className="flex items-center justify-center w-6 h-6 rounded-full bg-white/8 hover:bg-white/15 transition-colors text-zinc-500 hover:text-white"
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
 
           {/* Search submit button */}
           <button

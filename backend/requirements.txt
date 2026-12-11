@@ -5,6 +5,9 @@ uvicorn[standard]==0.34.3
 # Database
 sqlalchemy==2.0.27
 psycopg2-binary==2.9.10
+# Async driver required by app/core/database.py (postgresql+asyncpg://).
+# Without this the app fails to import on every cold start.
+asyncpg==0.30.0
 
 # Auth
 python-jose==3.3.0

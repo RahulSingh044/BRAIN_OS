@@ -197,8 +197,21 @@ declare global {
       spotlight: {
         searchApps: (query: string) => Promise<AppSearchResponse[]>
         executeApp: (app: any) => Promise<{ success: boolean; error?: string }>
+        onReset: (cb: () => void) => any
+        offReset: (handler?: any) => void
       }
 
+      // =========================
+      // chats
+      // =========================
+      chats: {
+        newChat: (userId?: string, title?: string) => Promise<{ success: boolean; chatUUID?: string; error?: string }>
+        createWithFirstMessage: (userId: string, content: string) => Promise<{ success: boolean; chatUUID?: string; messageId?: string; error?: string }>
+        saveMessage: (chatId: string, role: "user" | "assistant", content: string) => Promise<{ success: boolean; messageId?: string; error?: string }>
+        getRecentChats: (userId?: string) => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
+        getAllChats: (userId?: string, cursor?: string, limit?: number) => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
+        getChatById: (chatId: string) => Promise<{ success: boolean; chat?: Chat; error?: string }>
+      }
     }
   }
 }

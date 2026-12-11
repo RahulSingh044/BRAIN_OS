@@ -11,19 +11,28 @@ class PlanResponse(BaseModel):
 
 
 class AnswerRequest(BaseModel):
-    # Old format (from existing JS frontend)
+    prompt: str
+    # File-system candidates retrieved client-side (what the planner/executor found)
     data: Optional[str] = None
-    # New format (for memory-enriched answers)
-    user_id: Optional[str] = None
-    chat_id: Optional[str] = None
-    prompt: Optional[str] = None
+    # Memory block the client already retrieved from its local RAG store
     context: Optional[str] = None
+
+
+class TranscriptMessage(BaseModel):
+    role: str
+    content: str
 
 
 class UpdateRequest(BaseModel):
     user_id: str
-    chat_id: str
+    chat_id: Optional[str] = None
     message: str
+    # Latest chat messages (client-owned), including this turn's exchange,
+    # used for working-memory extraction.
+    recent_transcript: list[TranscriptMessage] = []
+    # Client sets this on the first turn of a new chat so the server knows to
+    # generate a title (it can no longer infer "first message" from the DB).
+    is_new_chat: bool = False
 
 
 class AnswerResponse(BaseModel):

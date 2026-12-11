@@ -164,4 +164,7 @@ export function toggleSpotlightWindow() {
     win.focus();
 
     win.webContents.focus();
+
+    // Tell the renderer this is a fresh visit → start a new chat.
+    win.webContents.send("spotlight:reset");
 }
