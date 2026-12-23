@@ -25,16 +25,20 @@ def extract_memory(
           "episodic_memories": [{event, importance, embedding[]}],
         }
     """
+    # Normalize an omitted transcript to an empty list for simpler processing.
     recent_transcript = recent_transcript or []
 
     # ── Working memory — derived from the recent transcript the client sent ──
+    # Working memory summarizes the active task and open context across the chat.
     working_memory = None
     if recent_transcript:
         from app.services.rag.llm.client import structured_call
 
+        # Flatten transcript entries into a readable, ordered conversation block.
         recent_text = "\n".join(
             f"{m.get('role')}: {m.get('content')}" for m in recent_transcript
         )
+        # Describe the exact JSON fields expected from the structured LLM call.
         schema = '{"active_task": "Short sentence", "entities_in_focus": ["list", "of", "keywords"], "open_questions": ["list", "of", "questions"]}'
         prompt = (
             "Analyze this recent chat transcript and identify the user's current "
@@ -43,6 +47,7 @@ def extract_memory(
         )
         wm_json = structured_call(prompt, schema)
         if wm_json:
+            # Convert missing LLM fields into safe empty values.
             working_memory = {
                 "active_task": wm_json.get("active_task", ""),
                 "entities_in_focus": wm_json.get("entities_in_focus", []),
@@ -53,16 +58,17 @@ def extract_memory(
     semantics = []
     episodes = []
     for cand in extract_candidates(message) or []:
+        # Classify the sentence and calculate a heuristic importance score.
         mem_type, _conf = classify(cand)
         score = importance_score(cand)
 
-        # If the powerful LLM explicitly classified this as a global memory,
-        # trust it and bypass the weak heuristic threshold.
+        # Explicit global classifications receive a minimum confidence floor.
         if mem_type == "GLOBAL_SEMANTIC":
             score = max(score, 0.85)
         elif mem_type == "GLOBAL_EPISODIC":
             score = max(score, 0.70)
 
+        # Discard low-importance or filler candidates before embedding.
         if score < settings.IMPORTANCE_THRESHOLD:
             continue
         if mem_type in ("GLOBAL_SEMANTIC", "CHAT_SEMANTIC"):
@@ -75,12 +81,14 @@ def extract_memory(
     # ── Embeddings (server owns the model; client just stores the vectors) ──
     semantic_memories = []
     if semantics:
+        # Embed semantic memories in one batch for efficient vector generation.
         embeddings = batch_embed([s["content"] for s in semantics]).tolist()
         for s, emb in zip(semantics, embeddings):
             semantic_memories.append(
                 {
                     "content": s["content"],
                     "importance": float(s["importance"]),
+                    # Chat memories are scoped to this conversation unless no chat ID exists.
                     "scope": "global" if s["is_global"] else (chat_id or "global"),
                     "embedding": emb,
                 }
@@ -88,6 +96,7 @@ def extract_memory(
 
     episodic_memories = []
     if episodes:
+        # Embed episodic events separately so both memory types preserve their shape.
         embeddings = batch_embed([e["event"] for e in episodes]).tolist()
         for e, emb in zip(episodes, embeddings):
             episodic_memories.append(
@@ -98,6 +107,7 @@ def extract_memory(
                 }
             )
 
+    # Return only extracted memory data; persistence remains the client's responsibility.
     return {
         "working_memory": working_memory,
         "semantic_memories": semantic_memories,

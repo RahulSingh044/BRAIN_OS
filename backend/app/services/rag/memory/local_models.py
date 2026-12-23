@@ -35,6 +35,7 @@ def _get_nlp():
     try:
         return spacy.load("en_core_web_sm")
     except OSError:
+        # Download the English model on first use when it is not installed.
         logger.info("Downloading spaCy en_core_web_sm model …")
         from spacy.cli import download as spacy_download
         spacy_download("en_core_web_sm")
@@ -61,23 +62,25 @@ _MIN_CONTENT_TOKENS = 3
 
 
 def extract_candidates(message: str) -> list[dict]:
+    """Split a message into sentences and attach NLP metadata for scoring."""
     nlp = _get_nlp()
     doc = nlp(message)
 
     candidates = []
     for sent in doc.sents:
         sent_text = sent.text.strip()
+        # Ignore empty fragments and very short text that lacks enough context.
         if not sent_text or len(sent_text) < 5:
             continue
 
-        # Collect content tokens for heuristics
+        # Collect meaningful lemma forms for content-richness heuristics.
         content_lemmas = [
             token.lemma_.lower()
             for token in sent
             if not token.is_stop and not token.is_punct and not token.is_space
         ]
 
-        # Collect named entities
+        # Collect named entities for later importance and memory classification.
         entities = [
             {"text": ent.text, "label": ent.label_}
             for ent in sent.ents
@@ -122,14 +125,14 @@ def classify(candidate: dict) -> tuple[str, float]:
     try:
         from app.core.config import settings
         from groq import Groq
-        
+
         api_key = settings.GROQ_API_KEY
         if not api_key:
             raise ValueError("GROQ_API_KEY is not set in config.")
-            
+
         client = Groq(api_key=api_key)
-        
-        # Using a powerful 70B model on the Groq free tier
+
+        # Deterministic decoding makes category selection consistent.
         completion = client.chat.completions.create(
             model="qwen/qwen3.8-27b",
             messages=[
@@ -137,20 +140,21 @@ def classify(candidate: dict) -> tuple[str, float]:
             ],
             temperature=0.0,
         )
-        
+
         raw = completion.choices[0].message.content.strip().upper()
 
         valid_types = {"GLOBAL_SEMANTIC", "GLOBAL_EPISODIC", "CHAT_SEMANTIC", "IGNORE"}
         for vtype in valid_types:
             if vtype in raw:
-                # fixed confidence for SLM classification
-                return vtype, 0.85  
+                # The category is normalized; confidence reflects the fixed LLM path.
+                return vtype, 0.85
 
-        # If LLM gives an unexpected answer, fall back to embedding similarity
+        # If the model gives an unexpected answer, use the local embedding fallback.
         logger.debug("LLM returned unexpected classification: %s falling back to embedding similarity", raw)
         return _classify_by_embedding(text)
 
     except Exception as exc:
+        # Any API or configuration failure falls back instead of dropping the message.
         logger.warning("LLM classification failed, falling back to embedding similarity: %s", exc)
         return _classify_by_embedding(text)
 
@@ -187,6 +191,7 @@ def _label_embeddings() -> dict[str, np.ndarray]:
     result = {}
     for label, descriptions in _LABEL_PROTOTYPES.items():
         embs = batch_embed(descriptions)
+        # Averaging representative descriptions creates a robust class prototype.
         result[label] = np.mean(embs, axis=0)
     return result
 
@@ -205,6 +210,7 @@ def _classify_by_embedding(text: str) -> tuple[str, float]:
             best_score = score
             best_label = label
 
+    # Similarity below the threshold indicates filler or non-memorable text.
     if best_score < _CLASSIFICATION_THRESHOLD:
         return "IGNORE", best_score
 
@@ -242,32 +248,34 @@ def importance_score(candidate: dict) -> float:
 
     score = 0.0
 
-    # ── NER entity scoring ──
+    # NER entities that usually identify durable, specific information.
     high_value_ents = [e for e in entities if e["label"] in _HIGH_VALUE_ENTITY_LABELS]
     if high_value_ents:
         score += min(0.30, 0.15 * len(high_value_ents))
 
-    # Any entities at all
+    # Other entity types add a smaller general relevance bonus.
     if entities:
         score += 0.10
 
-    # ── Content richness ──
+    # Longer, more detailed sentences receive additional relevance credit.
     if len(lemmas) >= 5:
         score += 0.10
     if len(lemmas) >= 10:
         score += 0.05
 
-    # ── Specificity markers (regex) ──
+    # Numbers and dates suggest concrete facts rather than general prose.
     if _NUMBER_RE.search(text):
         score += 0.10
 
     if _DATE_RE.search(text):
         score += 0.10
 
+    # Explicit self-statements are strong indicators of lasting personal context.
     if _IDENTITY_MARKERS.search(text):
         score += 0.20
 
-    # ── Base score — survived extraction so somewhat relevant ──
+    # Every extracted sentence starts with a small baseline relevance score.
     score += 0.20
 
+    # Clamp the final score so downstream code always receives a 0–1 value.
     return min(1.0, score)

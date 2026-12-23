@@ -1,1 +1,4 @@
 .vercel
+.venv312
+venv
+.env
