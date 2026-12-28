@@ -1,11 +1,9 @@
 import path from "path";
-import { backendRequest } from "../BackendRequest.js";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 const RRF_K = 60;
-const VECTOR_TIMEOUT_MS = 2500;
 const HYDRATE_TOP_K = 8;
 const CHUNKS_PER_FILE = 3;
 const FALLBACK_SCORE_THRESHOLD = 0.35;
@@ -20,11 +18,12 @@ const FALLBACK_SCORE_THRESHOLD = 0.35;
  *
  * @param {import('./planner.js').RetrievalPlan} plan
  * @param {import('better-sqlite3').Database} db
+ * @param {number[]} [vector] Shared vector for the planned search.
  * @returns {Promise<ExecutorResult>}
  */
-export async function execute(plan, db) {
+export async function execute(plan, db, vector) {
     // First pass
-    const primary = await runStrategies(plan, db);
+    const primary = await runStrategies(plan, db, vector);
     let fused = fuseResults(primary);
     let confidence = assessConfidence(fused);
 
@@ -35,7 +34,7 @@ export async function execute(plan, db) {
             (confidence.level === "medium" && fused[0]?.fused_score < FALLBACK_SCORE_THRESHOLD))
     ) {
         const fallbackPlan = buildFallbackPlan(plan);
-        const secondary = await runStrategies(fallbackPlan, db);
+        const secondary = await runStrategies(fallbackPlan, db, vector);
         const secondaryFused = fuseResults([...primary, ...secondary]);
         const secondaryConfidence = assessConfidence(secondaryFused);
 
@@ -45,7 +44,7 @@ export async function execute(plan, db) {
         }
     }
 
-    const candidates = hydrate(db, fused.slice(0, HYDRATE_TOP_K), plan);
+    const candidates = hydrate(db, fused.slice(0, HYDRATE_TOP_K));
 
     return {
         candidates,
@@ -58,7 +57,7 @@ export async function execute(plan, db) {
 // Strategy dispatcher
 // ---------------------------------------------------------------------------
 
-async function runStrategies(plan, db) {
+async function runStrategies(plan, db, vector) {
     const jobs = [];
 
     switch (plan.strategy) {
@@ -66,15 +65,11 @@ async function runStrategies(plan, db) {
             jobs.push(Promise.resolve({ name: "keyword", results: keywordSearch(db, plan) }));
             break;
 
-        case "semantic":
-            jobs.push(
-                withTimeout(
-                    semanticSearch(db, plan.semantic_query),
-                    VECTOR_TIMEOUT_MS,
-                    { name: "semantic", results: [], timedOut: true }
-                )
-            );
+        case "semantic": {
+            const match = vector && await semanticSearch(db, vector);
+            jobs.push(match?.results.length ? match : { name: "keyword", results: keywordSearch(db, plan) });
             break;
+        }
 
         case "structural":
             jobs.push(Promise.resolve({ name: "structural", results: structuralSearch(db, plan) }));
@@ -96,14 +91,7 @@ async function runStrategies(plan, db) {
             if (plan.keywords.length > 0) {
                 jobs.push(Promise.resolve({ name: "keyword", results: keywordSearch(db, plan) }));
             }
-            // Semantic in parallel with timeout
-            jobs.push(
-                withTimeout(
-                    semanticSearch(db, plan.semantic_query),
-                    VECTOR_TIMEOUT_MS,
-                    { name: "semantic", results: [], timedOut: true }
-                )
-            );
+            if (vector) jobs.push(semanticSearch(db, vector));
             break;
     }
 
@@ -216,21 +204,7 @@ function keywordSearch(db, plan) {
 /**
  * Semantic — embedding cosine search via sqlite-vec or JS fallback.
  */
-async function semanticSearch(db, query) {
-    let embedding;
-    try {
-        const res = await backendRequest("/file-system/chunks-embed", "POST", { chunks: [query] });
-        if (!res.ok) return { name: "semantic", results: [] };
-        const raw = await res.json();
-        const embeddings = raw.embeddings ?? raw;
-        embedding = Array.isArray(embeddings?.[0]) ? embeddings[0] : embeddings;
-        if (!Array.isArray(embedding) || embedding.length === 0) {
-            return { name: "semantic", results: [] };
-        }
-    } catch {
-        return { name: "semantic", results: [] };
-    }
-
+async function semanticSearch(db, embedding) {
     const embeddingBlob = Buffer.from(new Float32Array(embedding).buffer);
 
     // Prefer sqlite-vec native cosine search (much faster on large corpora)
@@ -244,10 +218,10 @@ async function semanticSearch(db, query) {
                        'semantic' AS source
                 FROM fs_metadata m
                 JOIN fs_nodes n ON n.id = m.node_id
-                WHERE m.embedding IS NOT NULL AND n.is_deleted = 0
+                WHERE length(m.embedding) = ? AND n.is_deleted = 0
                 ORDER BY score DESC
                 LIMIT 40
-            `).all(embeddingBlob);
+            `).all(embeddingBlob, embeddingBlob.length);
             if (results.length > 0) return { name: "semantic", results };
         } catch {
             // Fall through to JS cosine
@@ -261,9 +235,9 @@ async function semanticSearch(db, query) {
                n.is_deleted, n.deleted_ts, m.summary, m.embedding
         FROM fs_metadata m
         JOIN fs_nodes n ON n.id = m.node_id
-        WHERE m.embedding IS NOT NULL AND n.is_deleted = 0
+        WHERE length(m.embedding) = ? AND n.is_deleted = 0
         LIMIT 50000
-    `).all();
+    `).all(embeddingBlob.length);
 
     const fileResults = rows
         .map((row) => ({
@@ -295,8 +269,8 @@ async function semanticSearch(db, query) {
         FROM fs_chunks c
         JOIN fs_nodes n ON n.id = c.node_id
         LEFT JOIN fs_metadata m ON m.node_id = n.id
-        WHERE c.embedding IS NOT NULL AND c.node_id IN (${placeholders})
-    `).all(params);
+        WHERE length(c.embedding) = @bytes AND c.node_id IN (${placeholders})
+    `).all({ ...params, bytes: embeddingBlob.length });
 
     const chunkResults = chunkRows
         .map((row) => ({
@@ -317,7 +291,6 @@ async function semanticSearch(db, query) {
  */
 function activitySearch(db, plan) {
     const { time_range, filters, keywords } = plan;
-    const results = [];
 
     // --- Sessions in time window ---
     const sessionParams = {};
@@ -514,7 +487,7 @@ function assessConfidence(fused) {
  * Pull full details for each fused candidate + top chunks.
  * Also extracts any activity bundle from the result set.
  */
-function hydrate(db, fused, plan) {
+function hydrate(db, fused) {
     // Extract activity bundles from the results (attached to first item by fuseResults)
     const activityBundles = fused[0]?._activityBundles ?? [];
 
@@ -600,7 +573,8 @@ function blobToFloatArray(blob) {
 }
 
 function cosineSimilarity(a, b) {
-    const length = Math.min(a.length, b.length);
+    if (a.length !== b.length) return 0;
+    const length = a.length;
     if (!length) return 0;
     let dot = 0, aNorm = 0, bNorm = 0;
     for (let i = 0; i < length; i++) {
@@ -634,13 +608,6 @@ function projectKey(filePath) {
 
 function countBy(values) {
     return values.reduce((acc, v) => { acc[v] = (acc[v] || 0) + 1; return acc; }, {});
-}
-
-function withTimeout(promise, ms, fallback) {
-    return Promise.race([
-        promise,
-        new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
-    ]);
 }
 
 /**

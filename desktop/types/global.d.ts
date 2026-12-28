@@ -1,21 +1,6 @@
 
 export { }
 
-type FileNote = {
-  title: string
-  path: string
-  content: string
-}
-
-type SearchResult = {
-  id: string,
-  title: string,
-  path: string,
-  summary: string,
-  similarity: number,
-  confidence?: string
-}
-
 type FileScanResult = {
   canceled: boolean
   root?: string
@@ -67,9 +52,19 @@ export type AppSearchResponse = {
   useCount: number;
 };
 
+type RecentChat = { id: string; title: string; created_at: string };
+type Chat = RecentChat & {
+  modelChoice: import("./providers").ModelChoice | null;
+  messages: { id: string; role: string; content: string; created_at: string }[];
+};
+
 declare global {
   interface Window {
     electronAPI: {
+      search: {
+        query(query: string, chatId: string, brief: boolean, choice: import("./providers").ModelChoice | null): Promise<import("../lib/useSearch").PipelineResponse>;
+        newChat(): Promise<unknown>;
+      }
       providers: import("./providers").ProviderAPI
       app: {
         showMainWindow: () => Promise<{ success: boolean; error?: string }>
@@ -94,32 +89,6 @@ declare global {
         getFilesCount: () => Promise<{ success: boolean, count?: number, error?: string }>
         getImages: () => Promise<{ success: boolean, images?: any[], error?: string }>
         getImagesCount: () => Promise<{ success: boolean, count?: number, error?: string }>
-      }
-
-      // =========================
-      // NOTES / SEMANTIC
-      // =========================
-      notes: {
-        semanticInsert: (
-          files: FileNote[]
-        ) => Promise<{
-          success: boolean
-          message?: string
-          error?: string
-        }>
-
-        search: (
-          query: string
-        ) => Promise<{
-          success: boolean
-          answer?: string
-          notes?: SearchResult[]
-          sources?: unknown[]
-          confidence?: "high" | "medium" | "low"
-          intent?: string
-          timeUnsupported?: boolean
-          error?: string
-        }>
       }
 
       // =========================
@@ -156,6 +125,7 @@ declare global {
       // chats
       // =========================
       chats: {
+        rename: (chatId: string, title: string) => Promise<{ success: boolean; error?: string }>
         newChat: (title?: string) => Promise<{ success: boolean; chatUUID?: string; error?: string }>
         createWithFirstMessage: (content: string) => Promise<{ success: boolean; chatUUID?: string; messageId?: string; error?: string }>
         saveMessage: (chatId: string, role: "user" | "assistant", content: string) => Promise<{ success: boolean; messageId?: string; error?: string }>

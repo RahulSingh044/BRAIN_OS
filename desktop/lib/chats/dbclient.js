@@ -1,3 +1,4 @@
+import { localTitle } from "./title.js";
 import Database from "better-sqlite3";
 import path from "path";
 import fs from "fs";
@@ -5,14 +6,11 @@ import crypto from "crypto";
 import Store from "electron-store";
 import { RAG_DB } from "../paths.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
-import { backendRequest } from "../BackendRequest.js";
 
 import { initializeLocalProfile } from "./localProfile.js";
 
 export const localProfileId = initializeLocalProfile(new Store());
 
-// Retrieval / dedup thresholds — mirror the backend's config defaults so the
-// client behaves identically now that it owns memory retrieval.
 const CONFIDENCE_THRESHOLD = 0.75; // min cosine score for a memory to be recalled
 const CONFLICT_THRESHOLD = 0.85;   // >= this similarity => update existing instead of inserting
 
@@ -37,6 +35,9 @@ db.exec(`
     id TEXT PRIMARY KEY,
     user_id TEXT,
     title TEXT,
+    connection_id TEXT,
+    model_id TEXT,
+    is_renamed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -79,55 +80,6 @@ db.exec(`
 `);
 
 // ---------------------------------------------------------------------------
-// One-time migrations (gated by PRAGMA user_version so each runs exactly once)
-// ---------------------------------------------------------------------------
-try {
-  let version = db.pragma("user_version", { simple: true }) ?? 0;
-
-  // v1 — earlier builds created chats under a hardcoded "guest" user_id while
-  // the sidebar lists chats under the local profile ID, so existing chats never
-  // appeared. Reassign any leftover guest-owned rows to the current user.
-  if (version < 1) {
-    const uid = localProfileId;
-    if (uid && uid !== "guest") {
-      db.transaction(() => {
-        db.prepare("UPDATE chats SET user_id = ? WHERE user_id = 'guest'").run(uid);
-        db.prepare("UPDATE semantic_memories SET user_id = ? WHERE user_id = 'guest'").run(uid);
-        db.prepare("UPDATE episodic_memories SET user_id = ? WHERE user_id = 'guest'").run(uid);
-      })();
-      console.log(`[BrainOS] Migration v1: reassigned guest-owned rows to ${uid}`);
-    }
-    db.pragma("user_version = 1");
-    version = 1;
-  }
-
-  // v2 — a transient double-save bug wrote every message twice: identical user
-  // rows, and assistant rows as BOTH plaintext (pipeline) and JSON (renderer).
-  // Collapse them. The renderer always saves assistant content as JSON, so any
-  // non-JSON assistant row is a pipeline-bug artifact and is safe to drop.
-  if (version < 2) {
-    db.transaction(() => {
-      const delUsers = db.prepare(`
-        DELETE FROM messages
-        WHERE role = 'user' AND rowid NOT IN (
-          SELECT MIN(rowid) FROM messages WHERE role = 'user'
-          GROUP BY chat_id, content, created_at
-        )
-      `).run();
-      const delAssistants = db.prepare(`
-        DELETE FROM messages
-        WHERE role = 'assistant' AND substr(ltrim(content), 1, 1) <> '{'
-      `).run();
-      console.log(`[BrainOS] Migration v2: removed ${delUsers.changes} dup user + ${delAssistants.changes} plaintext assistant rows`);
-    })();
-    db.pragma("user_version = 2");
-    version = 2;
-  }
-} catch (e) {
-  console.error("[BrainOS] migration failed:", e);
-}
-
-// ---------------------------------------------------------------------------
 // Embedding helpers
 // ---------------------------------------------------------------------------
 
@@ -142,7 +94,8 @@ function blobToFloatArray(blob) {
 }
 
 function cosineSimilarity(a, b) {
-  const length = Math.min(a.length, b.length);
+  if (a.length !== b.length) return 0;
+  const length = a.length;
   if (!length) return 0;
   let dot = 0, aNorm = 0, bNorm = 0;
   for (let i = 0; i < length; i++) {
@@ -152,17 +105,6 @@ function cosineSimilarity(a, b) {
   }
   if (!aNorm || !bNorm) return 0;
   return dot / (Math.sqrt(aNorm) * Math.sqrt(bNorm));
-}
-
-/** Fetch an embedding for arbitrary text from the backend (server owns the model). */
-async function embedText(text) {
-  const res = await backendRequest("/file-system/chunks-embed", "POST", { chunks: [text] });
-  if (!res.ok) return null;
-  const raw = await res.json();
-  const embeddings = raw.embeddings ?? raw;
-  const embedding = Array.isArray(embeddings?.[0]) ? embeddings[0] : embeddings;
-  if (!Array.isArray(embedding) || embedding.length === 0) return null;
-  return embedding;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,9 +134,7 @@ export function createChatWithFirstMessage({ userId = localProfileId, content })
     throw new Error("A non-empty first message is required");
   }
 
-  const title = normalizedContent.length > 60
-    ? `${normalizedContent.slice(0, 57).trimEnd()}...`
-    : normalizedContent;
+  const title = localTitle(normalizedContent);
 
   return db.transaction(() => {
     const chatId = createChat({ userId, title });
@@ -214,21 +154,25 @@ export function saveMessageToChat({ chatId, role, content }) {
   return messageId;
 }
 
-export function updateChatTitle(chatId, title) {
-  if (!chatId || !title) return;
-  db.prepare(`UPDATE chats SET title = ? WHERE id = ?`).run(title, chatId);
+export function saveChatModel(chatId, choice) {
+  db.prepare(`UPDATE chats SET connection_id = ?, model_id = ? WHERE id = ? AND user_id = ?`)
+    .run(choice?.connectionId ?? null, choice?.model ?? null, chatId, localProfileId);
 }
 
-/** True when a chat has no messages yet (used to flag is_new_chat for the backend). */
-export function isNewChat(chatId) {
-  const row = db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE chat_id = ?`).get(chatId);
-  return (row?.c ?? 0) === 0;
+export function updateChatTitle(chatId, title, manual = false) {
+  const clean = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  if (!clean || clean.length > 100) throw new Error("Enter a title of up to 100 characters.");
+  const result = db.prepare(`
+    UPDATE chats SET title = @title, is_renamed = @manual
+    WHERE id = @chatId AND user_id = @userId AND (@manual = 1 OR is_renamed = 0)
+  `).run({ title: clean, manual: Number(manual), chatId, userId: localProfileId });
+  return Boolean(result.changes);
 }
 
-/** Most recent messages for a chat, oldest-first — the transcript sent to /brain/update. */
+/** Most recent messages for a chat, oldest-first. */
 export function getRecentTranscript(chatId, limit = 6) {
   const rows = db.prepare(
-    `SELECT role, content FROM messages WHERE chat_id = ? ORDER BY created_at DESC LIMIT ?`
+    `SELECT role, content FROM messages WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
   ).all(chatId, limit);
   return rows.reverse();
 }
@@ -258,7 +202,7 @@ export function getAllChats(cursor = null, limit = 20) {
   const userId = localProfileId;
   const query = cursor
     ? `
-      SELECT *
+      SELECT id, user_id, title, created_at
       FROM chats
       WHERE user_id = ?
       and exists (select 1 from messages where messages.chat_id = chats.id)
@@ -271,7 +215,7 @@ export function getAllChats(cursor = null, limit = 20) {
       LIMIT ?
     `
     : `
-      SELECT *
+      SELECT id, user_id, title, created_at
       FROM chats
       WHERE user_id = ?
       and exists (select 1 from messages where messages.chat_id = chats.id)
@@ -291,18 +235,22 @@ export function getAllChats(cursor = null, limit = 20) {
 }
 
 export function getChatById(chatId) {
-  const chat = db.prepare(`SELECT * FROM chats WHERE id = ?`).get(chatId);
+  const chat = db.prepare(`
+    SELECT id, user_id, title, created_at, connection_id, model_id
+    FROM chats WHERE id = ? AND user_id = ?
+  `).get(chatId, localProfileId);
   if (!chat) return null;
 
-  const messages = getChatMessages(chatId);
+  const { connection_id, model_id, ...details } = chat;
   return {
-    ...chat,
-    messages,
+    ...details,
+    modelChoice: connection_id && model_id ? { connectionId: connection_id, model: model_id } : null,
+    messages: getChatMessages(chatId),
   };
 }
 
 // ---------------------------------------------------------------------------
-// Memory persistence (what /brain/update returns, saved locally)
+// Memory persistence
 // ---------------------------------------------------------------------------
 
 /** Nearest existing semantic memory in a scope → { id, distance } | null. */
@@ -312,18 +260,18 @@ function nearestSemantic(userId, scope, embedding, embBlob) {
       const row = db.prepare(`
         SELECT id, vec_distance_cosine(embedding, ?) AS dist
         FROM semantic_memories
-        WHERE user_id = ? AND scope = ?
+        WHERE user_id = ? AND scope = ? AND length(embedding) = ?
         ORDER BY dist ASC LIMIT 1
-      `).get(embBlob, userId, scope);
-      if (row) return { id: row.id, distance: row.dist };
+      `).get(embBlob, userId, scope, embBlob.length);
+      if (Number.isFinite(row?.dist)) return { id: row.id, distance: row.dist };
       return null;
     } catch {
       // fall through to JS
     }
   }
   const rows = db.prepare(
-    `SELECT id, embedding FROM semantic_memories WHERE user_id = ? AND scope = ?`
-  ).all(userId, scope);
+    `SELECT id, embedding FROM semantic_memories WHERE user_id = ? AND scope = ? AND length(embedding) = ?`
+  ).all(userId, scope, embBlob.length);
   let best = null;
   for (const r of rows) {
     const dist = 1 - cosineSimilarity(embedding, blobToFloatArray(r.embedding));
@@ -332,11 +280,6 @@ function nearestSemantic(userId, scope, embedding, embBlob) {
   return best;
 }
 
-/**
- * Persist the memory payload returned by POST /brain/update.
- * Does the conflict-dedup (update-vs-insert) locally — the logic that used to
- * live in the backend orchestrator.
- */
 export function persistMemory(userId, chatId, memory) {
   if (!memory) return;
 
@@ -364,14 +307,17 @@ export function persistMemory(userId, chatId, memory) {
     }
 
     for (const s of semantics) {
-      if (!Array.isArray(s.embedding) || s.embedding.length === 0) continue;
       const scope = s.scope ?? "global";
-      const embBlob = toBlob(s.embedding);
-      const near = nearestSemantic(userId, scope, s.embedding, embBlob);
+      const embBlob = s.embedding ? toBlob(s.embedding) : null;
+      const exact = db.prepare(
+        "SELECT id FROM semantic_memories WHERE user_id = ? AND scope = ? AND content = ?"
+      ).get(userId, scope, s.content);
+      const near = exact ? { id: exact.id, distance: 0 }
+        : embBlob && nearestSemantic(userId, scope, s.embedding, embBlob);
 
       if (near && near.distance <= (1 - CONFLICT_THRESHOLD)) {
         db.prepare(
-          `UPDATE semantic_memories SET embedding = ?, content = ?, importance = ? WHERE id = ?`
+          `UPDATE semantic_memories SET embedding = COALESCE(?, embedding), content = ?, importance = ? WHERE id = ?`
         ).run(embBlob, s.content, Number(s.importance ?? 0), near.id);
       } else {
         db.prepare(
@@ -382,87 +328,45 @@ export function persistMemory(userId, chatId, memory) {
     }
 
     for (const e of episodes) {
-      if (!Array.isArray(e.embedding) || e.embedding.length === 0) continue;
+      if (db.prepare("SELECT 1 FROM episodic_memories WHERE user_id = ? AND event = ?").get(userId, e.event)) continue;
       db.prepare(
         `INSERT INTO episodic_memories (id, user_id, event, importance, embedding)
          VALUES (?, ?, ?, ?, ?)`
-      ).run(crypto.randomUUID(), userId, e.event, Number(e.importance ?? 0), toBlob(e.embedding));
+      ).run(crypto.randomUUID(), userId, e.event, Number(e.importance ?? 0), e.embedding ? toBlob(e.embedding) : null);
     }
   })();
 }
 
 // ---------------------------------------------------------------------------
-// Memory retrieval (replaces the backend's retrieve_context)
-// ---------------------------------------------------------------------------
-
-function semanticByScope(userId, scope, embedding, embBlob, limit = 5) {
-  let rows;
-  if (db.vec_loaded) {
-    try {
-      rows = db.prepare(`
-        SELECT content, importance, (1 - vec_distance_cosine(embedding, ?)) AS score
-        FROM semantic_memories
-        WHERE user_id = ? AND scope = ?
-        ORDER BY score DESC LIMIT ?
-      `).all(embBlob, userId, scope, limit);
-    } catch {
-      rows = null;
+// Score only compatible vectors. Use word overlap for rows without a usable vector.
+function recall(userId, scope, terms, vector, limit = 5) {
+  const source = scope === null
+    ? "event AS content, importance, embedding FROM episodic_memories WHERE user_id = ?"
+    : "content, importance, embedding FROM semantic_memories WHERE user_id = ? AND scope = ?";
+  const args = scope === null ? [userId] : [userId, scope];
+  const ranked = [];
+  for (const row of db.prepare("SELECT " + source).iterate(...args)) {
+    if (vector && row.embedding?.length === vector.length * Float32Array.BYTES_PER_ELEMENT) {
+      const score = cosineSimilarity(vector, blobToFloatArray(row.embedding));
+      if (score >= CONFIDENCE_THRESHOLD) ranked.push({ content: row.content, score });
+    } else {
+      const words = new Set(tokenize(row.content));
+      const hits = terms.filter(term => words.has(term)).length;
+      if (hits) ranked.push({ content: row.content, score: hits / terms.length });
     }
   }
-  if (!rows) {
-    rows = db.prepare(
-      `SELECT content, importance, embedding FROM semantic_memories WHERE user_id = ? AND scope = ?`
-    ).all(userId, scope)
-      .map((r) => ({ content: r.content, importance: r.importance, score: cosineSimilarity(embedding, blobToFloatArray(r.embedding)) }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
-  }
-  return rows.filter((r) => r.score >= CONFIDENCE_THRESHOLD).map((r) => ({ content: r.content, score: r.score }));
+  return ranked.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
-function episodicForUser(userId, embedding, embBlob, limit = 5) {
-  let rows;
-  if (db.vec_loaded) {
-    try {
-      rows = db.prepare(`
-        SELECT event AS content, importance, (1 - vec_distance_cosine(embedding, ?)) AS score
-        FROM episodic_memories
-        WHERE user_id = ?
-        ORDER BY score DESC LIMIT ?
-      `).all(embBlob, userId, limit);
-    } catch {
-      rows = null;
-    }
-  }
-  if (!rows) {
-    rows = db.prepare(
-      `SELECT event AS content, importance, embedding FROM episodic_memories WHERE user_id = ?`
-    ).all(userId)
-      .map((r) => ({ content: r.content, importance: r.importance, score: cosineSimilarity(embedding, blobToFloatArray(r.embedding)) }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
-  }
-  return rows.filter((r) => r.score >= CONFIDENCE_THRESHOLD).map((r) => ({ content: r.content, score: r.score }));
+function tokenize(text) {
+  return text.toLowerCase().match(/[\p{L}\p{M}\p{N}]{3,}/gu) ?? [];
 }
 
-/**
- * Local equivalent of the old backend retrieve_context. Returns the structured
- * memory the /brain/answer call needs as `context`.
- */
-export async function retrieveContext(userId, chatId, query) {
-  const empty = { global_facts: [], chat_facts: [], episodes: [], working_memory: null };
-  let embedding;
-  try {
-    embedding = await embedText(query);
-  } catch {
-    return empty;
-  }
-  if (!embedding) return empty;
-  const embBlob = toBlob(embedding);
-
-  const global_facts = semanticByScope(userId, "global", embedding, embBlob);
-  const chat_facts = chatId ? semanticByScope(userId, chatId, embedding, embBlob) : [];
-  const episodes = episodicForUser(userId, embedding, embBlob);
+export function retrieveContext(userId, chatId, query, vector) {
+  const terms = [...new Set(tokenize(query))];
+  const global_facts = recall(userId, "global", terms, vector);
+  const chat_facts = chatId ? recall(userId, chatId, terms, vector) : [];
+  const episodes = recall(userId, null, terms, vector);
 
   let working_memory = null;
   if (chatId) {

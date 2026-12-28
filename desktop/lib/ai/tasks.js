@@ -7,36 +7,42 @@ const mini = { provider: "openrouter", model: "openai/gpt-4o-mini" };
 const precise = { provider: "openrouter", model: "openai/gpt-4.1-mini" };
 const summary = { provider: "openrouter", model: "qwen/qwen3-32b" };
 
+const backgroundLabels = {
+  working_memory: "Send recent chat messages to update working memory",
+  memory_classification: "Send new messages to identify facts and events",
+  file_summary: "Send file excerpts for automatic summaries",
+  image_understanding: "Send images for automatic analysis",
+  embedding: "Send search terms, file excerpts, summaries and remembered facts for embeddings",
+  timeline: "Send activity for automatic summaries",
+};
+
 function task(id, group, name, description, priority) {
-  return { id, group, name, description, priority };
+  return { id, group, name, description, priority, backgroundLabel: backgroundLabels[id] };
 }
 
 export const tasks = [
-  task("query_planning", "Chat & search", "Query planning",
-    "Choose what to search and interpret time ranges.", [fast, large, precise, mini]),
-  task("answer_generation", "Chat & search", "Answer generation",
-    "Write answers using retrieved files and activity.", [large, precise, fast, qwen, mini, summary]),
-  task("chat_title", "Chat & search", "Chat titles",
-    "Name a conversation from its first message.", [fast, mini, qwen, large, precise, summary]),
+  task("chat", "Chat & search", "Chat",
+    "Plan each search and answer your question using the same model.", [large, precise, fast, mini]),
   task("working_memory", "Memory", "Working memory",
-    "Track the current task and open questions in a conversation.", [large, fast, qwen, precise, mini]),
+    "Track what you're working on, key details and open questions in this chat so follow-ups make sense.", [large, fast, qwen, precise, mini]),
   task("memory_classification", "Memory", "Memory classification",
-    "Identify facts and events to remember.", [fast, qwen, large, mini, precise]),
+    "Decide which facts or past events to remember across chats, which details belong only to this chat and what to ignore.", [fast, qwen, large, mini, precise]),
   task("file_summary", "Files & images", "File summaries",
     "Summarize documents during indexing.", [summary, mini, fast, large, precise, qwen]),
   task("image_understanding", "Files & images", "Image understanding",
-    "Describe images directly using a vision model.", [mini, precise]),
-  task("image_text_summary", "Files & images", "Image text interpretation",
-    "Summarize text already extracted by OCR.", [mini, precise, fast, large, summary, qwen]),
+    "Describe images and read visible text directly with a vision model.", [mini, qwen, precise]),
+  // Dedicated OCR is on hold. Restore image_text_summary when extracted text is available.
+  // task("image_text_summary", "Files & images", "Image text interpretation",
+  //   "Summarize text extracted by OCR.", [mini, precise, fast, large, summary, qwen]),
+  // SQLite uses the float32 byte length to distinguish these two vector spaces.
+  // Assign explicit model IDs to stored vectors before adding equal-width models.
   task("embedding", "Semantic search", "Shared embeddings",
-    "Use one vector space for files, memories and queries. Switching models requires re-indexing when activated.", [
-      { provider: "openrouter", model: "sentence-transformers/all-minilm-l6-v2" },
-      { provider: "openrouter", model: "openai/text-embedding-3-small" },
+    "Use one vector space for files, memories and queries. Changing models excludes old vectors until content is indexed again.", [
+      { provider: "openrouter", model: "sentence-transformers/all-minilm-l6-v2", dimensions: 384 },
+      { provider: "openrouter", model: "openai/text-embedding-3-small", dimensions: 1536 },
     ]),
-  task("timeline_chunk", "Timeline", "Activity summaries",
-    "Summarize short intervals of desktop activity.", [fast, large, mini, precise]),
-  task("timeline_session", "Timeline", "Session summaries",
-    "Combine activity summaries into a session overview.", [large, fast, precise, mini]),
+  task("timeline", "Timeline", "Activity & session summaries",
+    "Summarize short activity intervals and combine them into a work session overview.", [fast, large, precise, mini]),
 ];
 
 export function taskOptions(connections) {

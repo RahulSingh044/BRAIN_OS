@@ -6,10 +6,13 @@ export type ModelTask = {
   group: string;
   name: string;
   description: string;
+  backgroundLabel?: string;
   providers: string[];
   choices: ModelChoice[];
 };
 export type ProviderState = {
+  background: Record<string, boolean>;
+  active: boolean;
   completed: boolean;
   modelsReviewed: boolean;
   tasks: ModelTask[];
@@ -23,7 +26,7 @@ type Result = Promise<{ data: ProviderState } | { error: string }>;
 export interface ProviderAPI {
   state(): Result;
   finish(): Result;
-  saveModels(assignments: Assignments): Result;
+  saveModels(assignments: Assignments, background: Record<string, boolean>): Result;
   openKeys(provider: string): Result;
   save(input: { id?: string; provider: string; name: string; key: string }): Result;
   test(id: string): Result;

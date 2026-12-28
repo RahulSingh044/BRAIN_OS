@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   MessageCircle,
+  Pencil,
   PanelLeftClose,
   PanelLeft,
 } from "lucide-react";
@@ -54,6 +55,8 @@ const Sidebar = () => {
   const pathname = usePathname();
   const queryClient = useQueryClient();
 
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const [renameError, setRenameError] = useState("");
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [open, setOpen] = useState(false);
@@ -76,7 +79,7 @@ const Sidebar = () => {
       const res = await window.electronAPI?.chats?.getRecentChats?.();
       if (res?.success && Array.isArray(res.chats)) {
         // DB returns { id, title, created_at }; the UI shows a relative timestamp.
-        return res.chats.map((c: any) => ({
+        return res.chats.map((c) => ({
           id: c.id,
           title: c.title || "Untitled chat",
           timestamp: formatRelativeTime(c.created_at),
@@ -120,7 +123,7 @@ const Sidebar = () => {
     queryClient.invalidateQueries({ queryKey: ["images-count"] });
   };
 
-  const handleNewQuery = async () => {
+  const handleNewQuery = React.useCallback(() => {
     if (pathname === "/home") {
       window.dispatchEvent(new CustomEvent("brainos:new-query"));
       return;
@@ -129,11 +132,11 @@ const Sidebar = () => {
     startTransition(() => {
       router.push("/home");
     });
-  };
+  }, [pathname, router]);
 
   useEffect(() => {
-    const handleKeyDown = (event: any) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && ["n", "k"].includes(event.key.toLowerCase())) {
         event.preventDefault();
         handleNewQuery();
       }
@@ -146,7 +149,7 @@ const Sidebar = () => {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [pathname]);
+  }, [handleNewQuery]);
 
   useEffect(() => {
     let handler: unknown;
@@ -231,23 +234,6 @@ const Sidebar = () => {
   const handleRedirect = (path: string) => {
     router.push(path);
   };
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const modifier = event.ctrlKey || event.metaKey;
-
-      if (modifier && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        handleNewQuery();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, []);
 
   return (
     <aside
@@ -393,12 +379,29 @@ const Sidebar = () => {
                   <div className="ml-4 pl-2 border-l border-white/5 space-y-0.5">
                     {recentChats.map((chat) => {
                       const isSelected = currentChatId === chat.id;
+                      if (editing?.id === chat.id) return (
+                        <form key={chat.id} onSubmit={async e => {
+                          e.preventDefault();
+                          const result = await window.electronAPI.chats.rename(chat.id, editing.title.trim());
+                          if (!result.success) { setRenameError(result.error || "Could not rename chat."); return; }
+                          setEditing(null);
+                          await queryClient.invalidateQueries({ queryKey: ["recent-chats"] });
+                        }} className="p-1 text-xs">
+                          <input autoFocus aria-label="Chat title" required maxLength={100} value={editing.title}
+                            onChange={e => setEditing({ id: chat.id, title: e.target.value })}
+                            onKeyDown={e => { if (e.key === "Escape") setEditing(null); }}
+                            className="w-full rounded border border-cyan-500/40 bg-zinc-900 p-1 text-white" />
+                          <button className="mr-3 text-cyan-300" disabled={!editing.title.trim()}>Save</button>
+                          <button type="button" onClick={() => setEditing(null)}>Cancel</button>
+                          {renameError && <p role="alert">{renameError}</p>}
+                        </form>
+                      );
                       return (
+                        <div className="flex items-center" key={chat.id}>
                         <button
-                          key={chat.id}
                           onClick={() => handleRedirect(`/chat/${chat.id}`)}
                           className={cn(
-                            "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-normal transition-all group/item",
+                            "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-normal transition-all group/item",
                             isSelected
                               ? "bg-cyan-500/15 text-cyan-300 font-medium"
                               : "text-zinc-500 hover:bg-white/5 hover:text-zinc-300",
@@ -420,6 +423,11 @@ const Sidebar = () => {
                             {chat.timestamp}
                           </span>
                         </button>
+                        <button className="p-1 text-zinc-500 hover:text-cyan-300" title="Rename chat"
+                          aria-label={"Rename " + chat.title} onClick={() => { setRenameError(""); setEditing(chat); }}>
+                          <Pencil size={12} />
+                        </button>
+                        </div>
                       );
                     })}
                   </div>

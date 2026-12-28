@@ -22,6 +22,6 @@ BrainOS helps you find files, revisit conversations and recall what you worked o
 
 ## Before using personal data
 
-BrainOS can record activity in the background. AI features can send content to the BrainOS backend for processing. [What BrainOS records and sends](privacy.md) explains how this affects files, conversations and terminal commands.
+BrainOS can record activity in the background. AI features can send content to your chosen providers for processing. [What BrainOS records and sends](privacy.md) explains how this affects files, conversations and terminal commands.
 
-**In this version, saving a provider key only verifies the connection.** Chat, indexing and summaries still use the BrainOS backend. You can save task model preferences now. They do not yet change which models run.
+[Task models](models.md) lets you choose a Chat model and opt into memory, file and image analysis, embeddings and activity summaries.

@@ -4,7 +4,7 @@
 
 You can save several connections for either provider. Each connection pairs a name you choose with one API key. For example, you can save **Groq Personal**, **Groq Work** and **OpenRouter Personal** on the same device.
 
-**What does verification do?** BrainOS sends a check directly to the selected provider. It does not send a chat prompt or file during this check. A successful check confirms that the provider accepted that request. It does not confirm access to every model or switch BrainOS tasks to that key.
+**What does verification do?** BrainOS sends a check directly to the selected provider. It does not send a chat prompt or file during this check. A successful check confirms that the provider accepted that request. It does not confirm access to every model. Choose a model in **Task models** or the chat composer to use the key.
 
 ## Where do I get an API key?
 

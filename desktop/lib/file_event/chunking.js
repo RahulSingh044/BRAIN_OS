@@ -275,7 +275,7 @@ const PROFILES = [
     {
         extensions: [
             ".txt",".text",".log",".csv",".tsv",
-            ".env",".ini",".cfg",".conf",".properties",
+            ".ini",".cfg",".conf",".properties",
         ],
         importantKeywords: [
             "ERROR","WARNING","CRITICAL","TODO","NOTE","IMPORTANT",

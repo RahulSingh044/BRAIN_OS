@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   providers: {
     state: () => ipcRenderer.invoke("providers:state"),
-    saveModels: (assignments) => ipcRenderer.invoke("providers:saveModels", assignments),
+    saveModels: (assignments, background) => ipcRenderer.invoke("providers:saveModels", { assignments, background }),
     finish: () => ipcRenderer.invoke("providers:finish"),
     openKeys: (provider) => ipcRenderer.invoke("providers:openKeys", provider),
     save: (input) => ipcRenderer.invoke("providers:save", input),
@@ -38,13 +38,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     getFilesCount: () => ipcRenderer.invoke("get-files-count"),
     getImages: () => ipcRenderer.invoke("get-images"),
     getImagesCount: () => ipcRenderer.invoke("get-images-count"),
-  },
-
-  notes: {
-    semanticInsert: (files) =>
-      ipcRenderer.invoke("backend:semantic-insert", files),
-
-    search: (query) => ipcRenderer.invoke("backend:semantic-search", query),
   },
 
   watcher: {
@@ -78,7 +71,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   search: {
-    query: (query, chatId, brief) => ipcRenderer.invoke("search:query", { query, chatId, brief }),
+    query: (query, chatId, brief, modelChoice) => ipcRenderer.invoke("search:query", { query, chatId, brief, modelChoice }),
     newChat: () => ipcRenderer.invoke("search:new-chat"),
   },
 
@@ -87,6 +80,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   chats: {
+    rename: (chatId, title) => ipcRenderer.invoke("chats:rename", chatId, title),
     newChat: (title) => ipcRenderer.invoke("chats:new-chat", { title }),
     createWithFirstMessage: (content) => ipcRenderer.invoke("chats:create-with-first-message", { content }),
     saveMessage: (chatId, role, content) => ipcRenderer.invoke("chats:save-message", { chatId, role, content }),

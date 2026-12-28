@@ -18,12 +18,14 @@ BrainOS keeps local databases for chat history, memories, indexed files and acti
 
 ## What can leave my device?
 
-- **Questions and chat memory.** BrainOS can send your question, recent messages, relevant memories and matching activity or file details to the backend.
-- **Indexing.** BrainOS can send file text, excerpts and images for summaries, text extraction and search. This can happen before you ask a question.
-- **Timeline.** BrainOS can send activity events, file and folder names, app names and timestamps to generate session summaries.
+- **Chat** sends your question and relevant search results and memories to your selected provider. Evidence can include file excerpts, paths, commands and browser activity.
+- **Working memory** sends recent conversation turns, including answers. **Memory classification** sends sentences from your latest message. Each has its own switch.
+- **File summaries** sends filenames, language and excerpts. **Image understanding** sends images for description and transcription. These tasks can run when indexed files change.
+- **Timeline** can send activity events, file and folder names, commands, app names and timestamps.
+- **Shared embeddings** sends queries, remembered facts, file excerpts and summaries to OpenRouter. This can send excerpts even when file summaries are off.
 - **Key verification.** BrainOS sends the key directly to Groq or OpenRouter when you save or test that connection. It stores saved keys encrypted on the device. Connection names are visible, so keep secrets out of them.
 
-The backend can use external AI and text recognition services. **Skip for now** skips provider setup only. Removing saved connections does not turn off backend processing or delete chats, indexed data or activity records.
+On a fresh install, **Skip for now** leaves AI calls off. To stop new AI requests later, clear all task assignments and chat overrides or remove all connections. This leaves local recording, chats and indexed data in place. Providers may charge for processing and apply their own retention policies.
 
 ## What changes in my terminal?
 

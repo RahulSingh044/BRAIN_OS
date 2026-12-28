@@ -28,7 +28,7 @@ db.exec(`
         dominant_dir    TEXT,                  -- most-active directory / git root
         title           TEXT,                  -- LLM-generated: "Debugging sqlite-vec integration"
         summary         TEXT,                  -- LLM-generated: 2-3 sentence description
-        embedding       F32_BLOB(384),         -- sqlite-vec 384-dim float32 vector
+        embedding       BLOB,         -- sqlite-vec float32 vector
         importance      REAL DEFAULT 0.5,      -- 0-1, used for retention decisions
         
         status      TEXT DEFAULT 'open'        -- 'open' | 'closed' | 'processed' | 'failed'
@@ -47,7 +47,7 @@ db.exec(`
         dominant_dir    TEXT,                  -- most-active directory / git root
         title           TEXT,                  -- LLM-generated: "Debugging sqlite-vec integration"
         summary         TEXT,                  -- LLM-generated: 2-3 sentence description
-        embedding       F32_BLOB(384),         -- sqlite-vec 384-dim float32 vector
+        embedding       BLOB,         -- sqlite-vec float32 vector
 
         importance      REAL DEFAULT 0.5,      -- 0-1, used for retention decisions
 

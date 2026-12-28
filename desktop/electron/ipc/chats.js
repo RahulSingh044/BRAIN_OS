@@ -1,5 +1,7 @@
+import { isSearchSender } from "../main/window.js";
 import { ipcMain } from "electron";
 import {
+  updateChatTitle,
   getRecentChats,
   getAllChats,
   getChatById,
@@ -9,6 +11,15 @@ import {
 } from "../../lib/chats/dbclient.js";
 
 export function registerChatsIPC() {
+  ipcMain.handle("chats:rename", (event, chatId, title) => {
+    if (!isSearchSender(event)) return { success: false, error: "Invalid chat window." };
+    try {
+      return { success: updateChatTitle(chatId, title, true) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
   ipcMain.handle("chats:new-chat", (_, { title } = {}) => {
     try {
       const chatUUID = createChat({ title });
