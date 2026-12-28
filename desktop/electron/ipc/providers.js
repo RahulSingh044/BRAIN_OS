@@ -1,11 +1,11 @@
-import { ipcMain, safeStorage, shell } from "electron";
-import Store from "electron-store";
+import { ipcMain } from "electron";
 import { getAppURL, getMainWindow } from "../main/window.js";
-import { ConnectionError, createConnections } from "../../lib/ai/connections.js";
+import { ConnectionError, getProviderService } from "../../lib/ai/index.js";
 
 export function registerProviderIPC() {
-  const service = createConnections(new Store({ name: "ai-providers" }), safeStorage,
-    url => shell.openExternal(url));
+  const service = getProviderService();
+
+  // Keep arbitrary prompt execution private to main-process feature code.
 
   for (const action of ["state", "saveModels", "save", "test", "remove", "openKeys", "finish"]) {
     ipcMain.handle("providers:" + action, async (event, input) => {

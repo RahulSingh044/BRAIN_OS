@@ -1,0 +1,147 @@
+import { tasks } from "./tasks.js";
+
+export class InferenceError extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.name = "InferenceError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function check(condition, message) {
+  if (!condition) throw new InferenceError("invalid_input", message);
+}
+
+const hasText = value => typeof value === "string" && value.trim().length > 0;
+
+function buildMessages(taskId, { system, history = [], prompt, image, format }) {
+  check(hasText(prompt), "A non-empty prompt is required.");
+  check(system === undefined || hasText(system), "Expected a system prompt.");
+  check(Array.isArray(history), "Expected a message history array.");
+  const messages = [];
+  if (system) messages.push({ role: "system", content: system });
+  if (format === "json") {
+    const instruction = "Return only a valid JSON object.";
+    if (system) messages[0].content += "\n" + instruction;
+    else messages.push({ role: "system", content: instruction });
+  }
+  for (const entry of history) {
+    check(["user", "assistant"].includes(entry?.role) && hasText(entry.content),
+      "History must contain user or assistant text messages.");
+    messages.push({ role: entry.role, content: entry.content });
+  }
+
+  if (image !== undefined) {
+    check(taskId === "image_understanding", "Only image understanding accepts images.");
+    check(typeof image === "string" && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image),
+      "Provide a base64 PNG, JPEG or WebP data URL.");
+    messages.push({ role: "user", content: [
+      { type: "text", text: prompt },
+      { type: "image_url", image_url: { url: image } },
+    ] });
+  } else {
+    messages.push({ role: "user", content: prompt });
+  }
+  return messages;
+}
+
+// Never propagate provider response bodies, request headers or raw network errors.
+function providerError(status) {
+  if (!Number.isInteger(status)) status = undefined;
+  if (status === 401 || status === 403)
+    return new InferenceError("access_denied", "Check the saved key and model permissions.", status);
+  if (status === 402)
+    return new InferenceError("insufficient_credits", "Check your provider credit balance.", status);
+  if (status === 429)
+    return new InferenceError("rate_limited", "Provider rate limit reached. Try again later.", status);
+  if (status === 404)
+    return new InferenceError("model_unavailable", "Check the selected model in Task models.", status);
+  return new InferenceError("provider_error", "The provider could not complete this request.", status);
+}
+
+function parseCompletion(data, format) {
+  if (data?.error) throw providerError(data.error.code);
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason === "length")
+    throw new InferenceError("truncated", "The model reached the token limit before finishing.");
+  if (choice?.message?.refusal || choice?.finish_reason === "content_filter")
+    throw new InferenceError("refused", "The provider declined this request.");
+  const text = choice?.message?.content;
+  if (choice?.error) throw providerError(choice.error.code);
+  if (!hasText(text) || choice.finish_reason === "error")
+    throw new InferenceError("invalid_response", "The provider returned no usable answer.");
+
+  let json = null;
+  if (format === "json") {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new InferenceError("invalid_json", "The model returned malformed JSON.");
+    }
+    if (!json || typeof json !== "object" || Array.isArray(json))
+      throw new InferenceError("invalid_json", "The model did not return a JSON object.");
+  }
+  const usage = data.usage;
+  return {
+    text, json, finishReason: choice.finish_reason ?? null,
+    usage: usage ? {
+      promptTokens: usage.prompt_tokens ?? null,
+      completionTokens: usage.completion_tokens ?? null,
+      totalTokens: usage.total_tokens ?? null,
+    } : null,
+  };
+}
+
+/**
+ * Bind inference to the main process's private connection resolver.
+ * @param {Function} resolve Returns the current saved connection for an eligible task.
+ * @param {typeof fetch} request
+ */
+export function createInference(resolve, request = fetch) {
+  /**
+   * @param {string} taskId A prompt task from tasks.js.
+   * @param {{prompt: string, system?: string, history?: Array<{role: "user"|"assistant", content: string}>,
+   *   image?: string, format?: "text"|"json", temperature?: number, maxTokens?: number,
+   *   timeoutMs?: number, signal?: AbortSignal}} options
+   */
+  return async function infer(taskId, options) {
+    const task = tasks.find(t => t.id === taskId);
+    check(task && taskId !== "embedding", "Choose a registered prompt task.");
+    check(options && typeof options === "object", "Expected inference options.");
+    const { format = "text", temperature = 0.2, maxTokens = 2048, timeoutMs = 60000, signal } = options;
+    check(["text", "json"].includes(format), "Expected text or JSON output.");
+    check(Number.isFinite(temperature) && temperature >= 0 && temperature <= 2, "Invalid temperature.");
+    check(Number.isSafeInteger(maxTokens) && maxTokens > 0, "Expected a positive token limit.");
+    check(Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2147483647, "Invalid timeout.");
+    check(signal === undefined || signal instanceof AbortSignal, "Expected an AbortSignal.");
+    if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
+
+    const messages = buildMessages(taskId, options);
+    const { provider, connectionId, endpoint, key, model } = resolve(task);
+    const body = { model, messages, temperature, max_completion_tokens: maxTokens };
+    if (format === "json") body.response_format = { type: "json_object" };
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let data;
+    try {
+      const response = await request(endpoint, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+        redirect: "error",
+        signal: abort,
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw providerError(response.status);
+      data = await response.json();
+    } catch (error) {
+      if (error instanceof InferenceError) throw error;
+      if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
+      if (timeout.aborted) throw new InferenceError("timeout", "The provider request timed out.");
+      if (error instanceof SyntaxError)
+        throw new InferenceError("invalid_response", "The provider returned an unreadable response.");
+      throw new InferenceError("network", "Could not reach the provider.");
+    }
+    return { provider, connectionId, model, ...parseCompletion(data, format) };
+  };
+}
