@@ -7,21 +7,14 @@ import { RAG_DB } from "../paths.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
 import { backendRequest } from "../BackendRequest.js";
 
-const store = new Store();
+import { initializeLocalProfile } from "./localProfile.js";
+
+export const localProfileId = initializeLocalProfile(new Store());
 
 // Retrieval / dedup thresholds — mirror the backend's config defaults so the
 // client behaves identically now that it owns memory retrieval.
 const CONFIDENCE_THRESHOLD = 0.75; // min cosine score for a memory to be recalled
 const CONFLICT_THRESHOLD = 0.85;   // >= this similarity => update existing instead of inserting
-
-function getUserId() {
-  let userId = store.get("user")?.id;
-  if (!userId) {
-    userId = crypto.randomUUID();
-    store.set("user", { id: userId, name: "Guest" });
-  }
-  return userId;
-}
 
 const dbDir = path.dirname(RAG_DB);
 if (!fs.existsSync(dbDir)) {
@@ -92,10 +85,10 @@ try {
   let version = db.pragma("user_version", { simple: true }) ?? 0;
 
   // v1 — earlier builds created chats under a hardcoded "guest" user_id while
-  // the sidebar lists chats under the logged-in id, so existing chats never
+  // the sidebar lists chats under the local profile ID, so existing chats never
   // appeared. Reassign any leftover guest-owned rows to the current user.
   if (version < 1) {
-    const uid = getUserId();
+    const uid = localProfileId;
     if (uid && uid !== "guest") {
       db.transaction(() => {
         db.prepare("UPDATE chats SET user_id = ? WHERE user_id = 'guest'").run(uid);
@@ -179,7 +172,7 @@ async function embedText(text) {
 export const createChatUUID = () => crypto.randomUUID();
 
 /** Ensure a chat row exists. Idempotent. */
-export function ensureChat({ chatId, userId = getUserId(), title = "New chat" }) {
+export function ensureChat({ chatId, userId = localProfileId, title = "New chat" }) {
   if (!chatId) throw new Error("chatId is required");
   db.prepare(
     `INSERT OR IGNORE INTO chats (id, user_id, title) VALUES (?, ?, ?)`
@@ -187,13 +180,13 @@ export function ensureChat({ chatId, userId = getUserId(), title = "New chat" })
   return chatId;
 }
 
-export function createChat({ userId = getUserId(), title = "New chat" } = {}) {
+export function createChat({ userId = localProfileId, title = "New chat" } = {}) {
   const chatId = createChatUUID();
   ensureChat({ chatId, userId, title });
   return chatId;
 }
 
-export function createChatWithFirstMessage({ userId = getUserId(), content }) {
+export function createChatWithFirstMessage({ userId = localProfileId, content }) {
   const normalizedContent = String(content ?? "").trim().replace(/\s+/g, " ");
   if (!normalizedContent) {
     throw new Error("A non-empty first message is required");
@@ -249,7 +242,8 @@ export function getChatMessages(chatId) {
   ).all(chatId);
 }
 
-export function getRecentChats(userId = getUserId()) {
+export function getRecentChats() {
+  const userId = localProfileId;
   return db.prepare(
     `SELECT id, title, created_at
      FROM chats
@@ -260,7 +254,8 @@ export function getRecentChats(userId = getUserId()) {
   ).all(userId);
 }
 
-export function getAllChats(userId = getUserId(), cursor = null, limit = 20) {
+export function getAllChats(cursor = null, limit = 20) {
+  const userId = localProfileId;
   const query = cursor
     ? `
       SELECT *

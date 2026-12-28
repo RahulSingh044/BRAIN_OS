@@ -199,7 +199,7 @@ export function useSearch(
     }
 
     const creation = (async () => {
-      const res = await (window as any).electronAPI.chats.createWithFirstMessage("guest", firstMessage);
+      const res = await window.electronAPI.chats.createWithFirstMessage(firstMessage);
       if (!res?.success || !res.chatUUID) {
         throw new Error(res?.error ?? "Failed to create chat");
       }

@@ -6,9 +6,9 @@ import { backendRequest } from "../BackendRequest.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
 import { planQuery, fallbackPlan } from "./planner.js";
 import { execute } from "./executor.js";
-import Store from "electron-store";
 import crypto from "crypto";
 import {
+    localProfileId,
     getRecentTranscript,
     retrieveContext,
     persistMemory,
@@ -18,7 +18,6 @@ import {
 // ---------------------------------------------------------------------------
 // Session State
 // ---------------------------------------------------------------------------
-const store = new Store();
 let _currentChatId = null;
 
 export function resetChatSession() {
@@ -280,12 +279,7 @@ export async function answerQuery(query, passedChatId, options = {}) {
     // Surfaces like Spotlight force short answers regardless of query wording.
     const forceBrief = options.brief === true;
 
-    // Ensure we have a persistent user_id. If not logged in, generate a permanent guest one.
-    let userId = store.get('user')?.id;
-    if (!userId) {
-        userId = crypto.randomUUID();
-        store.set('user', { id: userId, name: "Guest" });
-    }
+    const userId = localProfileId;
 
     // NOTE: chat + message persistence is owned by the renderer (useSearch.ts),
     // which has already created the chat and saved the user's message before this

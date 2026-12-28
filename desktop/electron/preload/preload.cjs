@@ -7,18 +7,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     showMainWindow: () => ipcRenderer.invoke("app:show-main-window"),
   },
 
-  auth: {
-    login: (user) => ipcRenderer.invoke("user:login", user),
-    register: (user) => ipcRenderer.invoke("user:register", user),
-    me: () => ipcRenderer.invoke("auth:me"),
-    logout: () => ipcRenderer.invoke("auth:clear"),
-  },
-
-  user: {
-    save: (user) => ipcRenderer.invoke("user:save", user),
-    get: () => ipcRenderer.invoke("user:get"),
-  },
-
   files: {
     getDesktopFiles: () => ipcRenderer.invoke("get-desktop-files"),
     open: (filePath) => ipcRenderer.invoke("open-file", filePath),
@@ -89,11 +77,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
   chats: {
-    newChat: (userId, title) => ipcRenderer.invoke("chats:new-chat", { userId, title }),
-    createWithFirstMessage: (userId, content) => ipcRenderer.invoke("chats:create-with-first-message", { userId, content }),
+    newChat: (title) => ipcRenderer.invoke("chats:new-chat", { title }),
+    createWithFirstMessage: (content) => ipcRenderer.invoke("chats:create-with-first-message", { content }),
     saveMessage: (chatId, role, content) => ipcRenderer.invoke("chats:save-message", { chatId, role, content }),
-    getRecentChats: (userId) => ipcRenderer.invoke("chats:get-recent-chats", userId),
-    getAllChats: (userId, cursor, limit) => ipcRenderer.invoke("chats:get-all-chats", userId, cursor, limit),
+    getRecentChats: () => ipcRenderer.invoke("chats:get-recent-chats"),
+    getAllChats: (cursor, limit) => ipcRenderer.invoke("chats:get-all-chats", cursor, limit),
     getChatById: (chatId) => ipcRenderer.invoke("chats:get-chat-by-id", chatId),
   }
 
