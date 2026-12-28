@@ -9,6 +9,7 @@ BrainOS helps you find files, revisit conversations and recall what you worked o
 | I want to… | Where to go |
 | --- | --- |
 | Add a Groq or OpenRouter key | [AI providers](providers.md) in the top right of the main window |
+| Choose a model for a task | [Task models](models.md) in the top right of the main window |
 | Check or replace a key | [AI providers → Saved connections](providers.md#how-do-i-check-or-replace-a-key) |
 | Add a folder | [Import Data](getting-started.md#import-a-folder) at the bottom of the sidebar |
 | Ask a question | [New Query](everyday-use.md#ask-a-question) in the sidebar |
@@ -23,4 +24,4 @@ BrainOS helps you find files, revisit conversations and recall what you worked o
 
 BrainOS can record activity in the background. AI features can send content to the BrainOS backend for processing. [What BrainOS records and sends](privacy.md) explains how this affects files, conversations and terminal commands.
 
-**In this version, saving a provider key only verifies the connection.** Chat, indexing and summaries still use the BrainOS backend. Choosing providers and models for individual tasks is unavailable.
+**In this version, saving a provider key only verifies the connection.** Chat, indexing and summaries still use the BrainOS backend. You can save task model preferences now. They do not yet change which models run.

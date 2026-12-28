@@ -1,3 +1,4 @@
+import { taskOptions, validateAssignments } from "./tasks.js";
 import { randomUUID } from "node:crypto";
 
 const catalog = [
@@ -48,11 +49,15 @@ export function createConnections(store, storage, openExternal, request = fetch)
     !(process.platform === "linux" && storage.getSelectedStorageBackend() === "basic_text");
 
   function state() {
+    const connections = rows().map(({ id, provider, name }) => ({ id, provider, name }));
     return {
+      modelsReviewed: store.get("modelsReviewed", false),
+      tasks: taskOptions(connections),
+      assignments: store.get("assignments", {}),
       completed: store.get("completed", false),
       secure: available(),
       providers: catalog.map(({ id, name }) => ({ id, name })),
-      connections: rows().map(({ id, provider, name }) => ({ id, provider, name })),
+      connections,
     };
   }
 
@@ -69,7 +74,13 @@ export function createConnections(store, storage, openExternal, request = fetch)
   return {
     state,
     finish() {
-      store.set("completed", true);
+      store.set({ completed: true, modelsReviewed: true });
+      return state();
+    },
+    saveModels(input) {
+      const assignments = validateAssignments(taskOptions(rows()), input);
+      if (!assignments) throw new ConnectionError("A connection or eligible model changed. Reload and review your choices.");
+      store.set({ assignments, completed: true, modelsReviewed: true });
       return state();
     },
     async openKeys(id) {
@@ -115,7 +126,11 @@ export function createConnections(store, storage, openExternal, request = fetch)
     },
     remove(id) {
       find(id);
-      store.set("connections", rows().filter(r => r.id !== id));
+      const assignments = store.get("assignments", {});
+      for (const [task, choice] of Object.entries(assignments)) {
+        if (choice?.connectionId === id) assignments[task] = null;
+      }
+      store.set({ connections: rows().filter(r => r.id !== id), assignments });
       return state();
     },
   };
