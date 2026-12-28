@@ -1,3 +1,4 @@
+import { jsonInstruction } from "./prompts/format.js";
 import { tasks } from "./tasks.js";
 
 export class InferenceError extends Error {
@@ -22,9 +23,8 @@ function buildMessages(taskId, { system, history = [], prompt, image, format }) 
   const messages = [];
   if (system) messages.push({ role: "system", content: system });
   if (format === "json") {
-    const instruction = "Return only a valid JSON object.";
-    if (system) messages[0].content += "\n" + instruction;
-    else messages.push({ role: "system", content: instruction });
+    if (system) messages[0].content += "\n" + jsonInstruction;
+    else messages.push({ role: "system", content: jsonInstruction });
   }
   for (const entry of history) {
     check(["user", "assistant"].includes(entry?.role) && hasText(entry.content),
@@ -61,7 +61,6 @@ function providerError(status) {
 }
 
 function parseCompletion(data, format) {
-  if (data?.error) throw providerError(data.error.code);
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === "length")
     throw new InferenceError("truncated", "The model reached the token limit before finishing.");
@@ -121,27 +120,51 @@ export function createInference(resolve, request = fetch) {
     const { provider, connectionId, endpoint, key, model } = resolve(task);
     const body = { model, messages, temperature, max_completion_tokens: maxTokens };
     if (format === "json") body.response_format = { type: "json_object" };
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    let data;
-    try {
-      const response = await request(endpoint, {
-        method: "POST",
-        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-        redirect: "error",
-        signal: abort,
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) throw providerError(response.status);
-      data = await response.json();
-    } catch (error) {
-      if (error instanceof InferenceError) throw error;
-      if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
-      if (timeout.aborted) throw new InferenceError("timeout", "The provider request timed out.");
-      if (error instanceof SyntaxError)
-        throw new InferenceError("invalid_response", "The provider returned an unreadable response.");
-      throw new InferenceError("network", "Could not reach the provider.");
-    }
+    const data = await postJson(request, endpoint, key, body, timeoutMs, signal);
     return { provider, connectionId, model, ...parseCompletion(data, format) };
+  };
+}
+
+async function postJson(request, endpoint, key, body, timeoutMs, signal) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let data;
+  try {
+    const response = await request(endpoint, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      redirect: "error",
+      signal: abort,
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw providerError(response.status);
+    data = await response.json();
+  } catch (error) {
+    if (error instanceof InferenceError) throw error;
+    if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
+    if (timeout.aborted) throw new InferenceError("timeout", "The provider request timed out.");
+    if (error instanceof SyntaxError)
+      throw new InferenceError("invalid_response", "The provider returned an unreadable response.");
+    throw new InferenceError("network", "Could not reach the provider.");
+  }
+  if (data?.error) throw providerError(data.error.code);
+  return data;
+}
+
+export function createEmbeddings(resolve, request = fetch) {
+  const task = tasks.find(t => t.id === "embedding");
+  return async function embed(input, timeoutMs = 15000) {
+    check(Array.isArray(input) && input.length && input.every(hasText), "Expected non-empty texts.");
+    const { provider, model, endpoint, key } = resolve(task);
+    const { dimensions } = task.priority.find(p => p.provider === provider && p.model === model);
+    const result = await postJson(request, endpoint, key, { model, input, encoding_format: "float" }, timeoutMs);
+    const rows = result?.data;
+    if (!Array.isArray(rows) || rows.length !== input.length ||
+        !rows.sort((a, b) => a?.index - b?.index).every((row, i) =>
+          row?.index === i && Array.isArray(row.embedding) && row.embedding.length === dimensions &&
+          row.embedding.every(n => Number.isFinite(n) && Number.isFinite(Math.fround(n))))) {
+      throw new InferenceError("invalid_response", "The provider returned invalid embeddings.");
+    }
+    return rows.map(row => row.embedding);
   };
 }

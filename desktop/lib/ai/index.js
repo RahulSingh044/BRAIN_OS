@@ -13,6 +13,20 @@ export function getProviderService() {
   return service;
 }
 
-// Example: await infer("chat_title", { system: "Write a short title.", prompt: message });
+export function backgroundEnabled(taskId) {
+  const state = getProviderService().state();
+  return state.active && state.background[taskId] === true && Boolean(state.assignments[taskId]);
+}
 /** @type {ReturnType<typeof createConnections>["infer"]} */
 export const infer = (taskId, options) => getProviderService().infer(taskId, options);
+
+// Indexing and keyword search remain usable without vector search.
+export async function embedOptional(texts, timeoutMs) {
+  if (!texts.length || !backgroundEnabled("embedding")) return [];
+  try {
+    return await getProviderService().embed(texts, timeoutMs);
+  } catch (error) {
+    console.warn("[embeddings] Skipping vector search or indexing:", error.code ?? "unavailable");
+    return [];
+  }
+}

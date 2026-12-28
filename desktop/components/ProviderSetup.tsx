@@ -90,8 +90,8 @@ export default function ProviderSetup({ firstLaunch = false, models = false }: {
       busy={busy} error={error} notice={notice}
       onBack={() => { edit(); setShowModels(false); }}
       onSkip={async () => { if (await run(api => api.finish())) router.replace("/home"); }}
-      onSave={async choices => {
-        const saved = await run(api => api.saveModels(choices), "Model choices saved.");
+      onSave={async (choices, background) => {
+        const saved = await run(api => api.saveModels(choices, background), "Model choices saved.");
         if (saved && firstLaunch) router.replace("/home");
         return saved;
       }} />;
@@ -102,8 +102,8 @@ export default function ProviderSetup({ firstLaunch = false, models = false }: {
       <div className="mx-auto max-w-2xl">
         <div className="mb-9 flex items-center gap-2 text-lg font-semibold tracking-tight">
           <Brain className="text-cyan-300" /> BrainOS
-          {firstLaunch ? <span className="ml-auto text-sm text-zinc-400">1 of 2 ? Providers</span> :
-            !editor && <Link className="ml-auto text-sm text-cyan-300" href="/models">Task models ?</Link>}
+          {firstLaunch ? <span className="ml-auto text-sm text-zinc-400">1 of 2 · Providers</span> :
+            !editor && <Link className="ml-auto text-sm text-cyan-300" href="/models">Task models →</Link>}
         </div>
         <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
           {firstLaunch ? "Connect your AI providers" : "AI providers"}
@@ -197,7 +197,7 @@ export default function ProviderSetup({ firstLaunch = false, models = false }: {
         {busy && <LoaderCircle aria-label="Loading" className="mt-4 animate-spin text-cyan-300" size={18} />}
         {!editor && (state || error) && <footer className="mt-7 flex flex-wrap items-center justify-between gap-5 border-t border-white/10 pt-5">
           <p className="max-w-sm text-xs leading-5 text-zinc-400">
-            Choose task models after connecting. AI tasks still use the BrainOS backend in this version.
+            After connecting, choose models and enable the tasks you want to run automatically.
           </p>
           <button className={primary} disabled={busy} onClick={async () => {
             if (firstLaunch && connections.length) {

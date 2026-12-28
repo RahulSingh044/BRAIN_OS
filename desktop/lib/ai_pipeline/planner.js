@@ -1,54 +1,17 @@
-import { backendRequest } from "../BackendRequest.js";
+import { planPrompt } from "../ai/prompts/chat.js";
 
-/**
- * Calls the LLM via backendRequest and returns a validated retrieval plan.
- * Falls back to a locally-derived plan if the LLM call fails.
- *
- * @param {string} query  Raw user query
- * @returns {Promise<RetrievalPlan>}
- */
-export async function planQuery(query) {
+// The first planner response can also name the chat without another model call.
+export async function planQuery(query, chat, firstTurn = false) {
     const normalized = String(query || "").trim();
-    if (!normalized) return fallbackPlan(normalized, "empty query");
-
+    if (!normalized || !chat) return fallbackPlan(normalized, "local planning");
     try {
-        const res = await backendRequest("/brain/plan", "POST", {
-            prompt: normalized,
-        });
-
-        if (!res.ok) return fallbackPlan(normalized, `backend ${res.status}`);
-
-        const raw = await res.json();
-
-        // The planner route returns the LLM text in raw.plan.
-        const text = raw.plan ?? "";
-        const plan = parsePlannerResponse(text);
-        if (!plan) return fallbackPlan(normalized, "parse failed");
-
-        console.log("Raw planner output:", plan);
-        return validatePlan(plan, normalized);
+        const { json } = await chat(planPrompt(normalized, firstTurn));
+        const plan = validatePlan(json, normalized);
+        if (firstTurn && typeof json.chat_title === "string" && json.chat_title.trim() && json.chat_title.length <= 60)
+            plan.chatTitle = json.chat_title.trim();
+        return plan;
     } catch (err) {
         return fallbackPlan(normalized, err.message);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Strip any accidental markdown fences and parse the JSON.
- * Returns null on failure.
- */
-function parsePlannerResponse(text) {
-    try {
-        const cleaned = String(text || "")
-            .replace(/^```(?:json)?\s*/i, "")
-            .replace(/\s*```$/i, "")
-            .trim();
-        return JSON.parse(cleaned);
-    } catch {
-        return null;
     }
 }
 

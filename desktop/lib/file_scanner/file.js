@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS fs_metadata (
     summary         TEXT,               -- LLM or heuristic summary, max ~300 chars
 
     -- file-level embedding (of the summary — NOT an average of chunks)
-    embedding       F32_BLOB(384),
+    embedding       BLOB,
 
     updated_at      INTEGER DEFAULT (unixepoch('now') * 1000)
 );
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS fs_chunks (
     -- 'structural_start' | 'structural_end'
     -- | 'importance_top' | 'coverage_middle'
 
-    embedding       F32_BLOB(384),
+    embedding       BLOB,
 
     created_at      INTEGER DEFAULT (unixepoch('now') * 1000)
 );

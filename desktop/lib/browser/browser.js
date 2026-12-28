@@ -29,14 +29,6 @@ db.exec(`
     )
 `);
 
-function normalizeStringArray(value, fieldName) {
-    if (value == null) return [];
-    if (Array.isArray(value)) {
-        return value.map((item) => String(item));
-    }
-    throw new Error(`browser event ${fieldName} must be an array`);
-}
-
 function parseStringArray(value) {
     if (!value) return [];
     try {
@@ -57,7 +49,7 @@ function rowToBrowserEvent(row) {
 
 /**
  * Insert a browser event into the database.
- * Mirrors the backend BrowserContext shape, with arrays stored as JSON in SQLite.
+ * Browser context arrays are stored as JSON in SQLite.
  * @param {Object} event - The browser event
  * @param {string} [event.id] - Optional UUID
  * @param {string} [event.url] - Page URL

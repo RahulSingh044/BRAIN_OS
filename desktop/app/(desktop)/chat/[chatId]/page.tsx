@@ -55,18 +55,12 @@ function LoadingBubble() {
 export default function ChatPage() {
   const params = useParams<{ chatId: string }>();
   const chatId = params?.chatId ?? null;
-  const { query, setQuery, messages, isLoading, error, search, clear, loadChat } = useSearch(chatId);
+  const { query, setQuery, modelChoice, setModelChoice, messages, isLoading, error, search, clear } = useSearch(chatId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
-
-  useEffect(() => {
-    if (chatId) {
-      void loadChat(chatId);
-    }
-  }, [chatId, loadChat]);
 
   return (
     <div className="flex-1 flex flex-col bg-[#0a0c10]/50 backdrop-blur-md overflow-hidden">
@@ -96,6 +90,7 @@ export default function ChatPage() {
       <div className="border-t border-white/5 bg-[#0a0c10]/80 backdrop-blur-xl px-8 py-5">
         <div className="max-w-2xl mx-auto">
           <SearchInput
+            modelChoice={modelChoice} setModelChoice={setModelChoice}
             query={query}
             setQuery={setQuery}
             isLoading={isLoading}

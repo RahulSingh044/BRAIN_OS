@@ -80,7 +80,7 @@ function LoadingBubble() {
 // Page
 // ---------------------------------------------------------------------------
 export default function HomePage() {
-  const { query, setQuery, messages, isLoading, error, search, clear } = useSearch();
+  const { query, setQuery, modelChoice, setModelChoice, messages, isLoading, error, search, clear } = useSearch();
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -214,6 +214,7 @@ export default function HomePage() {
       <div className="border-t border-white/5 bg-[#0a0c10]/80 backdrop-blur-xl px-8 py-5">
         <div className="max-w-2xl mx-auto">
           <SearchInput
+            modelChoice={modelChoice} setModelChoice={setModelChoice}
             query={query}
             setQuery={setQuery}
             isLoading={isLoading}

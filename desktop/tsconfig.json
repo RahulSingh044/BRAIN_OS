@@ -39,7 +39,7 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     "app/(desktop)/profile"
-, "lib/BackendRequest.js"  ],
+  ],
   "exclude": [
     "node_modules"
   ]

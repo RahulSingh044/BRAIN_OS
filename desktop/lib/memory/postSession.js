@@ -1,11 +1,25 @@
+import { timelinePrompt } from "../ai/prompts/timeline.js";
 import path from "path";
 import fs from "fs";
 import { getFile, getLastHistory } from "../../services/file_system/file.js";
-import { backendRequest } from "../BackendRequest.js";
+import { backgroundEnabled, infer } from "../ai/index.js";
+import { embedSummary } from "../ai/summary.js";
 import { TRASH } from "../paths.js";
 import { updateSessionSummary, updateSessionChunk } from "./sessionStore.js";
 
-const REQUEST_TIMEOUT_MS = 60_000;
+async function summarizeActivity(kind, payload, fallback) {
+    if (!backgroundEnabled("timeline")) return { ...fallback, importance: 0.5, embedding: null };
+    const { json } = await infer("timeline", timelinePrompt(kind, payload));
+    if (typeof json.summary !== "string" || !json.summary.trim()) throw new Error("Missing activity summary.");
+    const summary = json.summary.trim();
+    return {
+        title: typeof json.title === "string" && json.title.trim() ? json.title.slice(0, 120) : fallback.title,
+        summary,
+        chunkType: ["coding", "browsing", "writing"].includes(json.chunkType) ? json.chunkType : "mixed",
+        importance: Number.isFinite(json.importance) ? Math.max(0, Math.min(1, json.importance)) : 0.5,
+        embedding: await embedSummary(summary),
+    };
+}
 
 function readChunk(sessionOrPath, chunkIndex) {
     if (typeof sessionOrPath !== "string") return { chunk: sessionOrPath, filePath: null };
@@ -95,42 +109,13 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
 
     markSessionFile(filePath, { status: "processing", processingStartedAt: Date.now() });
 
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error("Summary backend request timed out")), REQUEST_TIMEOUT_MS);
-    });
-
     try {
-        const fetchPromise = backendRequest("/timeline/chunk", "POST", {
-            id: chunk.id,
-            started_at: chunk.startedAt,
-            events,
-            dirs: chunk.dirs ?? [],
-            files: chunk.files ?? [],
-            apps: chunk.apps ?? [],
-            ended_at: chunk.endedAt ?? null,
-            reason: chunk.reason ?? null,
-            dominant_dir: chunk.dominantDir ?? null,
+        const { title, chunkType, summary, importance, embedding } = await summarizeActivity("chunk", {
+            started_at: chunk.startedAt, ended_at: chunk.endedAt, dominantApp, events,
+        }, {
+            title: dominantApp || "Desktop activity", chunkType: "mixed",
+            summary: `${events.length} recorded events${dominantApp ? " in " + dominantApp : ""}.`,
         });
-        const response = await Promise.race([fetchPromise, timeoutPromise]);
-        clearTimeout(timeoutId);
-
-        const bodyText = await response.text();
-        let body = {};
-        if (bodyText) {
-            try {
-                body = JSON.parse(bodyText);
-            } catch {
-                throw new Error(`Summary backend returned invalid JSON: ${bodyText}`);
-            }
-        }
-
-        if (!response.ok) {
-            const detail = typeof body?.detail === "string" ? `: ${body.detail}` : "";
-            throw new Error(`HTTP ${response.status} ${response.statusText}${detail}`);
-        }
-
-        const { title, chunkType, summary, importance, embedding } = body;
 
         let embeddingVec = null;
         if (Array.isArray(embedding) && embedding.length > 0) {
@@ -161,7 +146,6 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
         });
 
     } catch (error) {
-        clearTimeout(timeoutId);
         markSessionFile(filePath, { status: "closed", processingError: error.message });
         console.error("[Memory] Summary failed:", error);
         throw error;
@@ -196,37 +180,15 @@ export const postSession = async (sessionFilePath) => {
         chunkType: chunk.chunkType || "mixed",
         importance: typeof chunk.importance === "number" ? chunk.importance : 0.5,
         summary: chunk.summary || "No summary available.",
-        embedding: Array.isArray(chunk.embedding) ? chunk.embedding : [],
     }));
 
     markSessionFile(sessionFilePath, { status: "processing", processingStartedAt: Date.now() });
 
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error("Summary backend request timed out")), REQUEST_TIMEOUT_MS);
-    });
-
     try {
-        const fetchPromise = backendRequest("/timeline/session", "POST", { chunks: chunksPayload });
-        const response = await Promise.race([fetchPromise, timeoutPromise]);
-        clearTimeout(timeoutId);
-
-        const bodyText = await response.text();
-        let body = {};
-        if (bodyText) {
-            try {
-                body = JSON.parse(bodyText);
-            } catch {
-                throw new Error(`Summary backend returned invalid JSON: ${bodyText}`);
-            }
-        }
-
-        if (!response.ok) {
-            const detail = typeof body?.detail === "string" ? `: ${body.detail}` : "";
-            throw new Error(`HTTP ${response.status} ${response.statusText}${detail}`);
-        }
-
-        const { title, summary, importance, embedding } = body;
+        const { title, summary, importance, embedding } = await summarizeActivity("session", chunksPayload, {
+            title: sessionObj.title || sessionObj.dominantApp || "Desktop session",
+            summary: chunksPayload.map(c => c.summary).join(" ").slice(0, 600) || "No recorded activity.",
+        });
 
         let embeddingVec = null;
         if (Array.isArray(embedding) && embedding.length > 0) {
@@ -252,7 +214,6 @@ export const postSession = async (sessionFilePath) => {
 
         trashSessionFile(sessionFilePath);
     } catch (error) {
-        clearTimeout(timeoutId);
         markSessionFile(sessionFilePath, { status: "closed", processingError: error.message });
         console.error("[Memory] Session summary failed:", error);
         throw error;

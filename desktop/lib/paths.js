@@ -1,7 +1,6 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { fileURLToPath } from "url";
 
 function resolveBrainOsDir() {
     if (process.env.BRAINOS_USER_DATA) return process.env.BRAINOS_USER_DATA;
@@ -28,11 +27,6 @@ export const DATABASE = path.join(BRAINOS_DIR, "Database", "brainos.db");
 export const RAG_DB = path.join(BRAINOS_DIR, "Database", "brainos_rag_chats.sqlite");
 export const MEMORY_SESSION = path.join(BRAINOS_DIR, "Memory");
 export const TRASH = path.join(BRAINOS_DIR, "Trash");
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const exeExt = process.platform === "win32" ? ".exe" : "";
-export const SUMMARY_BINARY = path.join(__dirname, "..", "services", "memory", "dist", `session_summary${exeExt}`);
-export const SUMMARY_SCRIPT = path.join(__dirname, "..", "services", "memory", "summary.py");
 
 export function ensureBrainOsDir() {
     fs.mkdirSync(BRAINOS_DIR, { recursive: true });

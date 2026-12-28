@@ -1,3 +1,4 @@
+import { isSearchSender } from "../main/window.js";
 import { ipcMain, shell } from "electron";
 import { answerQuery, resetChatSession } from "../../lib/ai_pipeline/pipeline.js";
 
@@ -6,18 +7,11 @@ export function registerSemanticIPC() {
         resetChatSession();
         return { success: true };
     });
-    ipcMain.handle("backend:semantic-search", async (_, query) => {
-        try {
-            return await answerQuery(query);
-        } catch (err) {
-            return { success: false, error: err.message };
-        }
-    });
-
     // ── search:query ──────────────────────────────────────────────────────────
     // Used by the new query pipeline UI. Returns a standardised envelope so the
     // renderer never has to handle a thrown error.
-    ipcMain.handle("search:query", async (_, { query, chatId, brief }) => {
+    ipcMain.handle("search:query", async (event, { query, chatId, brief, modelChoice }) => {
+        if (!isSearchSender(event)) throw new Error("Invalid search window.");
         const buildEmptyPayload = (narrative) => ({
             success: false,
             answer: {
@@ -38,7 +32,7 @@ export function registerSemanticIPC() {
             // answerQuery already returns a full PipelineResponse —
             // { success, answer: AnswerPayload, confidence, intent, strategy, time_range, plan_source }
             // Return it directly; do NOT nest it under another `answer` key.
-            const response = await answerQuery(query, chatId, { brief });
+            const response = await answerQuery(query, chatId, { brief, modelChoice });
             if (response.success) {
                 return response;
             }

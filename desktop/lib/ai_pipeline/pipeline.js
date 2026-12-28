@@ -1,18 +1,19 @@
+import { answerPrompt } from "../ai/prompts/chat.js";
+import { embedOptional, getProviderService } from "../ai/index.js";
 import Database from "better-sqlite3";
 import path from "path";
 import fs from "fs";
 import { DATABASE } from "../paths.js";
-import { backendRequest } from "../BackendRequest.js";
+import { syncMemory, reportFailure } from "../memory/chat.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
-import { planQuery, fallbackPlan } from "./planner.js";
+import { planQuery } from "./planner.js";
 import { execute } from "./executor.js";
 import crypto from "crypto";
 import {
     localProfileId,
     getRecentTranscript,
     retrieveContext,
-    persistMemory,
-    updateChatTitle,
+    updateChatTitle, saveChatModel,
 } from "../chats/dbclient.js";
 
 // ---------------------------------------------------------------------------
@@ -27,7 +28,6 @@ export function resetChatSession() {
 
 /**
  * Format locally-retrieved memories into the text block the answer LLM expects.
- * Mirrors the string the backend used to build in retrieve_context.
  */
 function buildMemoryBlock(m) {
     if (!m) return "";
@@ -46,7 +46,8 @@ function buildMemoryBlock(m) {
         has = true;
     }
     if (m.working_memory) {
-        block += `Current Task: ${m.working_memory.active_task || "None"}\n`;
+        const { active_task, entities_in_focus, open_questions } = m.working_memory;
+        block += "Working memory: " + JSON.stringify({ active_task, entities_in_focus, open_questions }) + "\n";
         has = true;
     }
     return has ? block : "";
@@ -59,38 +60,6 @@ function flattenAnswer(answer) {
         return answer.paragraphs.map((p) => p.text).join("\n");
     }
     return typeof answer === "string" ? answer : "";
-}
-
-/**
- * Background memory sync: send the latest exchange to /brain/update, then save
- * the returned title + memory into the local store. Fire-and-forget — never
- * blocks the answer shown to the user.
- *
- * Message persistence is owned by the renderer (useSearch.ts), which has already
- * saved the user's message before answerQuery runs. The assistant's reply isn't
- * saved yet at this point, so we append it to the transcript in-memory rather
- * than reading it back from the DB.
- */
-function syncMemory(userId, chatId, message, answerText) {
-    const recent_transcript = getRecentTranscript(chatId, 5);
-    // Only the current user message exists on the first turn => brand-new chat.
-    const newChat = recent_transcript.length <= 1;
-    recent_transcript.push({ role: "assistant", content: answerText });
-
-    backendRequest("/brain/update", "POST", {
-        user_id: userId,
-        chat_id: chatId,
-        message,
-        recent_transcript,
-        is_new_chat: newChat,
-    })
-        .then(async (res) => {
-            if (!res.ok) return;
-            const data = await res.json();
-            if (data.title) updateChatTitle(chatId, data.title);
-            if (data.memory) persistMemory(userId, chatId, data.memory);
-        })
-        .catch((err) => console.error("[BrainOS] Failed to update memory:", err));
 }
 
 // Constants
@@ -132,7 +101,7 @@ function migrateSchema(db) {
         addColumnIfMissing("browser_events", "duration", "INTEGER");
         addColumnIfMissing("browser_events", "selected", "TEXT");
         addColumnIfMissing("browser_events", "description", "TEXT");
-    } catch (_) { /* table may not exist yet — ensureTables will create it */ }
+    } catch { /* table may not exist yet — ensureTables will create it */ }
 }
 
 function ensureTables(db) {
@@ -235,7 +204,7 @@ function ensureTables(db) {
 
 function refreshFts(db) {
     const lastSync = db.prepare("SELECT value FROM pipeline_meta WHERE key = 'last_fts_sync'").get()?.value;
-    const lastUpdate = db.prepare("SELECT MAX(recorded_at) AS t FROM fs_nodes").get()?.t;
+    const lastUpdate = db.prepare("SELECT MAX(MAX(COALESCE(recorded_at, 0), COALESCE(indexed_at, 0))) AS t FROM fs_nodes").get()?.t;
 
     if (lastSync && lastUpdate && Number(lastSync) >= Number(lastUpdate)) return;
 
@@ -288,32 +257,32 @@ export async function answerQuery(query, passedChatId, options = {}) {
     const db = openDb();
 
     try {
+        const chat = getProviderService().chatForQuery(options.modelChoice ?? undefined);
+        if (passedChatId && options.modelChoice !== undefined) saveChatModel(chatId, options.modelChoice);
+        const firstTurn = passedChatId && getRecentTranscript(chatId, 2).length === 1;
         ensureTables(db);
         migrateSchema(db);
         refreshFts(db);
 
-        // Retrieve memory context locally (replaces the server's retrieve_context).
+        const plan = await planQuery(query, chat, firstTurn);
+        if (plan.chatTitle) updateChatTitle(chatId, plan.chatTitle);
+
+        // Reuse one batch across memory, file retrieval and the fallback search.
+        const inputs = [...new Set([query, plan.semantic_query].filter(Boolean))];
+        const [queryVector, searchVector = queryVector] = await embedOptional(inputs, 2500);
         let memoryBlock = "";
         try {
-            const memories = await retrieveContext(userId, chatId, query);
-            memoryBlock = buildMemoryBlock(memories);
+            memoryBlock = buildMemoryBlock(retrieveContext(userId, chatId, query, queryVector));
         } catch (e) {
             console.error("[BrainOS] retrieveContext failed:", e);
         }
 
-        // Phase 1 — LLM query planner
-        const plan = await planQuery(query);
-
-        // Phase 2 — Executor (retrieval + fusion + hydration)
-        const { candidates, confidence } = await execute(plan, db);
+        const { candidates, confidence } = await execute(plan, db, searchVector);
 
         // Phase 3 — Answer LLM (with locally-retrieved memory context)
-        const answer = await generateAnswer(plan, confidence, candidates, memoryBlock, forceBrief);
+        const answer = await generateAnswer(chat, plan, confidence, candidates, memoryBlock, forceBrief);
 
-        // Background: extract memory from the latest exchange and save what comes back.
-        // The renderer persists the assistant message after we return; we pass the
-        // answer text so /update sees the complete transcript.
-        syncMemory(userId, chatId, query, flattenAnswer(answer));
+        if (passedChatId) syncMemory(userId, chatId, query, flattenAnswer(answer)).catch(reportFailure);
 
         return {
             success: true,
@@ -416,14 +385,14 @@ function buildReferenceIndex(candidates) {
  * Returns a structured AnswerPayload with cited prose paragraphs.
  * Falls back to a local deterministic payload on failure.
  */
-async function generateAnswer(plan, confidence, candidates, memoryBlock = "", forceBrief = false) {
+async function generateAnswer(chat, plan, confidence, candidates, memoryBlock = "", forceBrief = false) {
     const hasAnything =
         candidates.files.length > 0 ||
         candidates.sessions.length > 0 ||
         candidates.terminalEvents.length > 0 ||
         candidates.browserEvents.length > 0;
 
-    if (!hasAnything) {
+    if (!hasAnything && !memoryBlock) {
         return buildEmptyAnswer(`I couldn't find anything matching "${plan.original}" in your BrainOS index.`);
     }
 
@@ -431,38 +400,35 @@ async function generateAnswer(plan, confidence, candidates, memoryBlock = "", fo
     const refIndex = buildReferenceIndex(candidates);
     const fsContext = buildAnswerContext(plan, confidence, candidates, refIndex, brief);
 
-    try {
-        const res = await backendRequest("/brain/answer", "POST", {
-            prompt: plan.original,
-            data: fsContext,        // file-system candidates retrieved client-side
-            context: memoryBlock,   // memory block retrieved from the local RAG store
-        });
-
-        if (res.ok) {
-            const raw = await res.json();
-            const text = raw.response ?? "";
-            const parsed = parseAnswerJson(text);
-            if (parsed) {
-                // Attach the full reference index built here — LLM only writes ref keys,
-                // not the full objects, so we merge the two.
-                parsed.references = refIndex;
-                return parsed;
+    if (chat) {
+        try {
+            const { json } = await chat(answerPrompt(memoryBlock, fsContext));
+            if (Array.isArray(json.paragraphs) && json.paragraphs.length &&
+                json.paragraphs.every(p => typeof p?.text === "string" && p.text.trim())) {
+                return {
+                    response_type: brief ? "brief" : "detailed",
+                    paragraphs: json.paragraphs.map(p => ({
+                        text: p.text,
+                        refs: Array.isArray(p.refs) ? p.refs.filter(r => typeof r === "string" && Object.hasOwn(refIndex, r)) : [],
+                    })),
+                    references: refIndex, confidence: confidence.level, empty: false,
+                };
             }
+        } catch {
+            // Keep retrieval usable if the selected provider fails.
         }
-    } catch {
-        // Fall through to local answer
     }
 
     return buildLocalAnswer(plan, confidence, candidates, refIndex, brief);
 }
 
 /**
- * Serialise context for the answer LLM.
+ * Assemble context for the answer LLM.
  * The LLM receives the reference index so it knows what ref keys exist
  * and what each one contains (for writing natural prose about them).
  */
 function buildAnswerContext(plan, confidence, candidates, refIndex, brief) {
-    return JSON.stringify({
+    return {
         query: plan.original,
         intent: plan.intent,
         response_mode: brief ? "brief" : "detailed",
@@ -474,24 +440,7 @@ function buildAnswerContext(plan, confidence, candidates, refIndex, brief) {
             name: f.name,
             passages: f.chunks.slice(0, 2),
         })),
-    });
-}
-
-/**
- * Strip markdown fences and parse the answer JSON.
- */
-function parseAnswerJson(text) {
-    try {
-        const cleaned = String(text || "")
-            .replace(/^```(?:json)?\s*/i, "")
-            .replace(/\s*```$/i, "")
-            .trim();
-        const parsed = JSON.parse(cleaned);
-        if (!Array.isArray(parsed.paragraphs) || parsed.paragraphs.length === 0) return null;
-        return parsed;
-    } catch {
-        return null;
-    }
+    };
 }
 
 /**

@@ -21,6 +21,10 @@ Results depend on the files and activity BrainOS has recorded. For details that 
 
 Expand **Chat** in the sidebar and select a recent conversation. To ask about a different topic, select **New Query**. Starting a new query leaves earlier chats in the list.
 
+To rename a conversation, select the pencil next to its title, enter a name and select **Save**. Your manual title takes priority over the title suggested by the first search.
+
+Use **Chat model** above the question box to switch the model for this conversation. The choice is remembered when you send a question. Pick **Default** to use your [global Chat setting](models.md).
+
 ## Open a file or browse images
 
 Open **Files**, browse to a folder and select a file to see its details. Choose **Open in Default App** to open the original with your operating system’s associated application. Use **Images** in the sidebar to browse indexed images.

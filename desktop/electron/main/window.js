@@ -133,6 +133,13 @@ export function createSpotlightWindow() {
     return spotlightWindow;
 }
 
+export function isSearchSender(event) {
+    const frame = event.senderFrame;
+    if (!frame || frame !== event.sender.mainFrame || new URL(frame.url).origin !== getAppURL()) return false;
+    return event.sender === getMainWindow()?.webContents ||
+        (spotlightWindow && !spotlightWindow.isDestroyed() && event.sender === spotlightWindow.webContents);
+}
+
 export function toggleSpotlightWindow() {
     const win = createSpotlightWindow();
 

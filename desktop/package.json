@@ -14,7 +14,6 @@
     "dev": "next dev",
     "electron:dev": "wait-on http://localhost:3000 && electron .",
     "start": "concurrently -k -n NEXT,ELECTRON -c green,blue \"npm run dev\" \"npm run electron:dev\"",
-    "start:all": "concurrently -k -n BACKEND,NEXT,ELECTRON -c yellow,green,blue \"cd /d C:\\Users\\caili\\Desktop\\BrainOS\\BRAIN_OS\\backend && venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000\" \"npm run dev\" \"npm run electron:dev\"",
     "postinstall": "electron-builder install-app-deps",
     "build:next": "next build && node scripts/copy-standalone.js",
     "build": "npm run build:next",
@@ -27,7 +26,6 @@
       "output": "dist"
     },
     "files": [
-      ".env",
       "electron/**/*",
       ".next/**/*",
       ".next/standalone/node_modules/**/*",
@@ -68,7 +66,6 @@
     "better-sqlite3": "^12.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "dotenv": "^17.4.2",
     "electron-store": "^11.0.2",
     "express": "^5.2.1",
     "framer-motion": "^12.33.0",

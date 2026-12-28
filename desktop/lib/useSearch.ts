@@ -1,5 +1,6 @@
 "use client";
 
+import type { ModelChoice } from "@/types/providers";
 import { useState, useCallback, useEffect, useRef } from "react";
 
 // ---------------------------------------------------------------------------
@@ -107,6 +108,7 @@ export function useSearch(
   options?: { brief?: boolean }
 ) {
   const brief = options?.brief ?? false;
+  const [modelChoice, setModelChoice] = useState<ModelChoice | null>(null);
   const [query, setQuery] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatId, setChatId] = useState<string | null>(initialChatId ?? null);
@@ -116,31 +118,25 @@ export function useSearch(
   const creationPromiseRef = useRef<Promise<{ chatId: string }> | null>(null);
   const conversationEpochRef = useRef(0);
 
-  useEffect(() => {
-    if (initialChatId) {
-      chatIdRef.current = initialChatId;
-      setChatId(initialChatId);
-      void loadChat(initialChatId);
-    }
-  }, [initialChatId]);
-
   const loadChat = useCallback(async (nextChatId: string) => {
     const epoch = ++conversationEpochRef.current;
     creationPromiseRef.current = null;
     chatIdRef.current = nextChatId;
     setChatId(nextChatId);
+    setModelChoice(null);
 
     try {
       setIsLoading(true);
       setError(null);
-      const res = await (window as any).electronAPI.chats.getChatById(nextChatId);
+      const res = await window.electronAPI.chats.getChatById(nextChatId);
       if (epoch !== conversationEpochRef.current) return;
       if (!res?.success || !Array.isArray(res.chat?.messages)) {
         setMessages([]);
         return;
       }
 
-      const hydrated = res.chat.messages.map((row: any) => {
+      setModelChoice(res.chat.modelChoice ?? null);
+      const hydrated = res.chat.messages.map((row): ChatMessage => {
         const base = {
           id: row.id,
           timestamp: new Date(row.created_at).getTime(),
@@ -177,16 +173,23 @@ export function useSearch(
       });
 
       setMessages(hydrated);
-    } catch (err: any) {
+    } catch (err) {
       console.warn("Failed to load chat", err);
       if (epoch === conversationEpochRef.current) {
         setMessages([]);
-        setError(err?.message ?? "Failed to load chat");
+        setError(err instanceof Error ? err.message : "Failed to load chat");
       }
     } finally {
       if (epoch === conversationEpochRef.current) setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!initialChatId) return;
+    let active = true;
+    queueMicrotask(() => { if (active) void loadChat(initialChatId); });
+    return () => { active = false; };
+  }, [initialChatId, loadChat]);
 
   const ensureChat = useCallback(async (firstMessage: string, epoch: number) => {
     if (chatIdRef.current) {
@@ -224,7 +227,7 @@ export function useSearch(
 
   const persistMessage = useCallback(async (threadId: string, role: "user" | "assistant", content: string) => {
     try {
-      const res = await (window as any).electronAPI.chats.saveMessage(threadId, role, content);
+      const res = await window.electronAPI.chats.saveMessage(threadId, role, content);
       return Boolean(res?.success);
     } catch (err) {
       console.warn("Failed to persist chat message", err);
@@ -261,7 +264,7 @@ export function useSearch(
         window.dispatchEvent(new Event("brainos:chats-updated"));
       }
 
-      const ipcResult: PipelineResponse = await (window as any).electronAPI.search.query(queryString, activeChatId, brief);
+      const ipcResult: PipelineResponse = await window.electronAPI.search.query(queryString, activeChatId, brief, modelChoice);
       if (epoch !== conversationEpochRef.current) return;
 
       if (ipcResult.success) {
@@ -273,7 +276,7 @@ export function useSearch(
         };
         setMessages((prev) => [...prev, assistantMsg]);
         
-        // Notify the sidebar to refresh from the DB now that the backend has inserted everything!
+        // Refresh the sidebar after the planner has suggested a title.
         window.dispatchEvent(new Event("brainos:chats-updated"));
         
         const assistantSaved = await persistMessage(activeChatId, "assistant", JSON.stringify(ipcResult));
@@ -285,14 +288,14 @@ export function useSearch(
       } else {
         setError(ipcResult.error ?? "Unknown error");
       }
-    } catch (err: any) {
+    } catch (err) {
       if (epoch === conversationEpochRef.current) {
-        setError(err?.message ?? "Unknown error");
+        setError(err instanceof Error ? err.message : "Unknown error");
       }
     } finally {
       if (epoch === conversationEpochRef.current) setIsLoading(false);
     }
-  }, [ensureChat, persistMessage, brief]);
+  }, [ensureChat, persistMessage, brief, modelChoice]);
 
   const clear = useCallback(() => {
     conversationEpochRef.current += 1;
@@ -303,8 +306,9 @@ export function useSearch(
     setIsLoading(false);
     chatIdRef.current = null;
     setChatId(null);
-    (window as any).electronAPI?.search?.newChat?.();
+    setModelChoice(null);
+    window.electronAPI?.search?.newChat?.();
   }, []);
 
-  return { query, setQuery, messages, chatId, isLoading, error, search, clear, loadChat };
+  return { query, setQuery, modelChoice, setModelChoice, messages, chatId, isLoading, error, search, clear, loadChat };
 }

@@ -1,3 +1,4 @@
+import { filePrompt, visionPrompt } from "../../lib/ai/prompts/files.js";
 import { extractChunks } from "../../lib/file_event/chunking.js";
 import {
     findNodeByPath,
@@ -9,7 +10,9 @@ import {
     updateNode,
     updateNodeStatus,
 } from "./file.js";
-import { backendFormRequest, backendRequest } from "../../lib/BackendRequest.js";
+import { nativeImage } from "electron";
+import { backgroundEnabled, embedOptional, infer } from "../../lib/ai/index.js";
+import { embedSummary } from "../../lib/ai/summary.js";
 import { FILE_WATCHER_LOG } from "../../lib/paths.js";
 import path from "path";
 import fs from "fs";
@@ -19,7 +22,7 @@ const TEXT_EXTENSIONS = new Set([
     ".java", ".c", ".cpp", ".h", ".hpp", ".html", ".css",
     ".json", ".xml", ".yml", ".yaml", ".sh", ".bat",
     ".go", ".rs", ".kt", ".swift", ".rb", ".php",
-    ".sql", ".toml", ".ini", ".cfg", ".env",
+    ".sql", ".toml", ".ini", ".cfg",
 ]);
  
 const IMAGE_EXTENSIONS = new Set([
@@ -99,19 +102,6 @@ function clearResolvedLogEntries(resolvedIds) {
     }
 }
 
-function clearResolvedPathEntries(filePath, processedThroughMs = Date.now()) {
-    const normalized = normalizePath(filePath);
-    const entries = readFileWatcherLog();
-    const remaining = entries.filter((entry) => {
-        if (normalizePath(entry.path) !== normalized) return true;
-        return Number(entry.timestamp_ms || 0) > processedThroughMs;
-    });
-
-    if (remaining.length !== entries.length) {
-        writeFileWatcherLog(remaining);
-    }
-}
- 
 /**
  * Compute settle delay based on recent event frequency for this node.
  * Rapid autosave (< 5s intervals) → longer wait.
@@ -228,17 +218,8 @@ async function _reindexFile(filePath, nodeId, options = {}) {
         return { path: filePath, nodeId, chunkCount: 0, summary: emptySummary };
     }
  
-    // ── Embed all new chunks ──────────────────────────────────
-    const chunkEmbeddings = await _embedChunks(filePath, chunks);
- 
-    // ── Generate new file-level summary + embedding ───────────
-    const newFileSummary = await _generateSummary(filePath, chunks);
-    if (!newFileSummary || newFileSummary.error) {
-        updateNodeStatus(nodeId, "failed", newFileSummary?.error || "Unknown error");
-        return { path: filePath, nodeId, chunkCount: chunks.length, summary: null, failed: true };
-    }
- 
-    const newEmbedding = newFileSummary.embedding;
+    const newFileSummary = await analyzeFile(filePath, chunks);
+    const { chunkEmbeddings, embedding: newEmbedding } = newFileSummary;
     const newSizeBytes = fs.statSync(filePath).size;
  
     // ── Snapshot BEFORE overwriting if change is significant ──
@@ -257,67 +238,24 @@ async function _reindexFile(filePath, nodeId, options = {}) {
     return { path: filePath, nodeId, chunkCount: chunks.length, summary: newFileSummary.summary };
 }
 
-async function _embedChunks(filePath, chunks) {
-    if (!chunks.length) return [];
-
-    try {
-        const res = await backendRequest("/file-system/chunks-embed", "POST", {
-            chunks: chunks.map((chunk) => chunk.text),
-        });
-        if (!res.ok) {
-            console.warn(`[scanner] Batch embed failed (${res.status}) for ${filePath}`);
-            return Array(chunks.length).fill(null);
+async function analyzeFile(filePath, chunks) {
+    const name = path.basename(filePath);
+    const language = EXT_TO_LANGUAGE[path.extname(name).toLowerCase()] ?? "text";
+    const excerpts = chunks.map(chunk => chunk.text);
+    let summary = name;
+    if (backgroundEnabled("file_summary")) {
+        try {
+            const { json } = await infer("file_summary", filePrompt(name, language, excerpts));
+            if (typeof json.summary === "string" && json.summary.trim()) summary = json.summary.trim();
+        } catch (error) {
+            console.warn("[scanner] Using filename for summary:", error.code ?? "unavailable");
         }
-
-        const raw = await res.json();
-        const embeddings = raw.embeddings;
-        if (!Array.isArray(embeddings)) {
-            console.warn(`[scanner] Batch embed returned an invalid response for ${filePath}`);
-            return Array(chunks.length).fill(null);
-        }
-
-        return chunks.map((_, index) => (
-            Array.isArray(embeddings[index]) ? embeddings[index] : null
-        ));
-    } catch (err) {
-        console.warn(`[scanner] Batch embed error for ${filePath}:`, err.message);
-        return Array(chunks.length).fill(null);
     }
-}
-
-async function _generateSummary(filePath, chunks) {
-    const ext      = path.extname(filePath).toLowerCase();
-    let sizeBytes  = 0;
-    try { sizeBytes = fs.statSync(filePath).size; } catch (_) {}
- 
-    const payload = {
-        file_name:  path.basename(filePath),
-        extension:  ext,
-        language:   EXT_TO_LANGUAGE[ext] ?? "text",
-        size_bytes: sizeBytes,
-        chunks,
-    };
- 
-    try {
-        const res = await backendRequest("/file-system/summary", "POST", payload);
-        if (!res.ok) {
-            const errText = await res.text().catch(() => "");
-            console.warn(`[scanner] Summary failed (${res.status}) for ${filePath}: ${errText}`);
-            return { error: errText };
-        }
-        const data           = await res.json();
-        const embeddingFlat  = Array.isArray(data.embedding?.[0])
-            ? data.embedding[0]
-            : data.embedding;
-        if (typeof data.summary !== "string" || !Array.isArray(embeddingFlat) || embeddingFlat.length === 0) {
-            console.warn(`[scanner] Summary returned an invalid response for ${filePath}`);
-            return { error: "Summary response did not contain a summary and embedding" };
-        }
-        return { summary: data.summary, embedding: embeddingFlat };
-    } catch (err) {
-        console.warn(`[scanner] Summary error for ${filePath}:`, err.message);
-        return { error: err.message };
-    }
+    const [embedding = null, ...chunkEmbeddings] = await embedOptional([
+        summary === name ? name + "\n" + excerpts[0] : summary,
+        ...excerpts,
+    ]);
+    return { summary, embedding, chunkEmbeddings };
 }
 
 export const scanFile = async (filePath, options = {}) => {
@@ -344,19 +282,8 @@ export const scanFile = async (filePath, options = {}) => {
         return { path: filePath, nodeId: node.id, chunkCount: 0, summary: emptySummary };
     }
  
-    // ── Embed chunks ──────────────────────────────────────────
-    const chunkEmbeddings = await _embedChunks(filePath, chunks);
- 
-    // ── Save chunks (replace any stale chunks from prior attempt) ─
-    replaceChunks(node.id, chunks, chunkEmbeddings);
- 
-    // ── Generate file summary + embedding ─────────────────────
-    const fileSummary = await _generateSummary(filePath, chunks);
-    if (!fileSummary || fileSummary.error) {
-        updateNodeStatus(node.id, "failed", fileSummary?.error || "Unknown error");
-        return { path: filePath, nodeId: node.id, chunkCount: chunks.length, summary: null, failed: true };
-    }
- 
+    const fileSummary = await analyzeFile(filePath, chunks);
+    replaceChunks(node.id, chunks, fileSummary.chunkEmbeddings);
     saveFile({ id: options.eventId, nodeId: node.id, summary: fileSummary.summary, embedding: fileSummary.embedding });
     updateNodeStatus(node.id, "indexed");
  
@@ -382,35 +309,30 @@ export const scanImage = async (filePath, options = {}) => {
     }
  
     try {
-        const imageBuffer = fs.readFileSync(filePath);
-        const ext = path.extname(filePath).toLowerCase();
-        const mimeTypes = {
-            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-            ".gif": "image/gif", ".bmp": "image/bmp", ".webp": "image/webp",
-            ".tif": "image/tiff", ".tiff": "image/tiff", ".svg": "image/svg+xml",
-            ".pdf": "application/pdf",
-        };
-        const formData    = new FormData();
-        formData.append("image", new Blob([imageBuffer], { type: mimeTypes[ext] || "application/octet-stream" }), path.basename(filePath));
- 
-        const res = await backendFormRequest("/image/summarize", "POST", formData);
-        if (!res.ok) {
-            const errText = await res.text().catch(() => "");
-            updateNodeStatus(node.id, "failed", errText);
-            console.warn(`[scanner] Image summary failed (${res.status}) for ${filePath}: ${errText}`);
-            return { path: filePath, nodeId: node.id, chunkCount: 0, summary: null, failed: true };
+        // No OCR service or implicit cloud fallback. PDFs require a separate page renderer.
+        if (!backgroundEnabled("image_understanding") || path.extname(filePath).toLowerCase() === ".pdf") {
+            updateNodeStatus(node.id, "skipped");
+            return { path: filePath, nodeId: node.id, skipped: true };
         }
- 
-        const data      = await res.json();
-        const embedding = Array.isArray(data.embedding?.[0])
-            ? data.embedding[0]
-            : data.embedding;
- 
-        saveFile({ id: options.eventId, nodeId: node.id, summary: data.summary, embedding });
+        let image = nativeImage.createFromBuffer(await fs.promises.readFile(filePath));
+        if (image.isEmpty()) throw new Error("Unsupported image format.");
+        const { width, height } = image.getSize();
+        if (Math.max(width, height) > 1600) {
+            image = image.resize(width >= height ? { width: 1600 } : { height: 1600 });
+        }
+        const { json } = await infer("image_understanding", visionPrompt(image.toJPEG(90).toString("base64")));
+        if (typeof json.summary !== "string" || !json.summary.trim()) throw new Error("Missing image summary.");
+        const summary = json.summary.trim();
+        const text = typeof json.extracted_text === "string" ? json.extracted_text.trim() : "";
+        const chunks = (text.match(/[\s\S]{1,500}/gu) ?? []).map((part, index) => ({
+            index, text: part, selection_reason: "vision",
+        }));
+        const embedding = await embedSummary(summary);
+        saveFile({ id: options.eventId, nodeId: node.id, summary, embedding });
+        replaceChunks(node.id, chunks);
         updateNodeStatus(node.id, "indexed");
- 
-        return { path: filePath, nodeId: node.id, chunkCount: 0, summary: data.summary };
- 
+        return { path: filePath, nodeId: node.id, chunkCount: chunks.length, summary };
+
     } catch (err) {
         console.warn(`[scanner] Image scan error for ${filePath}:`, err.message);
         updateNodeStatus(node.id, "failed", err.message);

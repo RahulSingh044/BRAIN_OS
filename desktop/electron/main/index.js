@@ -1,5 +1,4 @@
 import { registerProviderIPC } from "../ipc/providers.js";
-import dotenv from "dotenv";
 import { app, ipcMain, Menu, Tray, nativeImage } from "electron";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -38,8 +37,6 @@ import { generateAliases } from "../../lib/spotlight/spotlight-alias.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Explicitly load .env from the packaged resources directory
-dotenv.config({ path: path.join(__dirname, "../../.env") });
 
 // Disable GPU hardware acceleration to prevent GPU process crashes (SIGSEGV / exit_code=139)
 app.disableHardwareAcceleration();

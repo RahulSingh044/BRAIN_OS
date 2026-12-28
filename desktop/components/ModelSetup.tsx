@@ -11,7 +11,7 @@ type Props = {
   busy: boolean;
   error: string;
   notice: string;
-  onSave: (choices: Assignments) => Promise<boolean>;
+  onSave: (choices: Assignments, background: Record<string, boolean>) => Promise<boolean>;
   onSkip: () => void;
   onBack: () => void;
 };
@@ -36,7 +36,9 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
   const [draft, setDraft] = useState(() => initialChoices(state));
   const groups = [...new Set(state.tasks.map(t => t.group))];
   const count = Object.values(draft).filter(Boolean).length;
-  const changed = state.tasks.some(t => !same(draft[t.id], state.assignments[t.id]));
+  const [background, setBackground] = useState(state.background);
+  const changed = state.tasks.some(t => !same(draft[t.id], state.assignments[t.id]) ||
+    Boolean(background[t.id] && draft[t.id]) !== Boolean(state.background[t.id]));
   const providerName = (id: string) => state.providers.find(p => p.id === id)?.name;
   const hasOptions = state.tasks.some(t => t.choices.length);
 
@@ -54,7 +56,8 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
           in its priority list. Your provider may restrict access to some models.
         </p>
         <p className="mt-3 text-sm text-amber-200">
-          These settings save your preferences. AI requests still use the BrainOS backend.
+          Saving activates the Chat model and any background tasks you enable.
+          These send data to your providers and may incur charges. Chat can send matching local content to the selected provider.
         </p>
         <fieldset disabled={busy} className="min-w-0">
           <div className="mt-7 flex flex-wrap items-center justify-between gap-2">
@@ -79,13 +82,22 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
                   const best = choices[0];
                   const connections = [...new Set(choices.map(c => c.connectionId))].map(
                     key => state.connections.find(c => c.id === key)!);
-                  const update = (value: ModelChoice | null) => setDraft(prev => ({ ...prev, [id]: value }));
+                  const update = (value: ModelChoice | null) => {
+                    setDraft(prev => ({ ...prev, [id]: value }));
+                    if (!value) setBackground(prev => ({ ...prev, [id]: false }));
+                  };
                   const retired = state.assignments[id] && !choices.some(c => same(c, state.assignments[id]));
                   return (
                     <div key={id} className="grid gap-4 p-5 md:grid-cols-[1fr_1.35fr] md:items-center">
                       <div>
                         <h3 className="font-medium">{task.name}</h3>
                         <p className="mt-1 text-sm leading-5 text-zinc-400">{task.description}</p>
+                        {task.backgroundLabel && best &&
+                          <label className="mt-2 flex gap-2 text-xs text-zinc-300">
+                            <input type="checkbox" disabled={!current} checked={Boolean(current && background[id])}
+                              onChange={e => setBackground({ ...background, [id]: e.target.checked })} />
+                            {task.backgroundLabel}
+                          </label>}
                         {retired && <p className="text-sm text-amber-300">Saved model unavailable. Review this task.</p>}
                       </div>
                       {!best ? <p className="text-sm text-zinc-400">
@@ -118,7 +130,7 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
               </div>
             </section>
           ))}
-          <p className="my-6 text-xs text-zinc-400">OCR text extraction runs separately and has no selectable model.</p>
+          <p className="my-6 text-xs text-zinc-400">Background processing is optional. Uncheck a task to pause future requests without losing its model preference.</p>
           <footer className="sticky bottom-0 border-t border-white/10 bg-[#0a0c10]/95 py-4 backdrop-blur">
             {error && <p role="alert" className="mb-2 text-sm text-rose-300">{error}</p>}
             <div className="flex flex-wrap items-center gap-2">
@@ -129,8 +141,8 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
               </span>
               {firstLaunch && <button className={button} onClick={onSkip}>Skip for now</button>}
               <button className={button + " bg-cyan-300 text-zinc-950 hover:bg-cyan-200"}
-                disabled={!hasOptions || (!changed && !firstLaunch && state.modelsReviewed)}
-                onClick={() => onSave(draft)}>
+                disabled={!hasOptions || (!changed && !firstLaunch && state.active)}
+                onClick={() => onSave(draft, background)}>
                 {firstLaunch ? "Save and continue" : "Save changes"}
               </button>
             </div>

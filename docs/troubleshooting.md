@@ -20,7 +20,7 @@ Open the main BrainOS window and select **AI providers** in the top right. You c
 
 ### My key passed the test. Why is chat still failing?
 
-**Test** checks your saved connection. Chat, content search and summaries still depend on the BrainOS backend. A verified key cannot fix a backend outage. Check your connection, retry later and use **Files** to open indexed documents directly in the meantime.
+**Test** checks the key. Check the selected **Chat model** above the question box and confirm your account has access to it. If a connection was removed, select **Default** or another eligible model. For other tasks, check both the model and its checkbox in **Task models**.
 
 ## I cannot find an imported file
 
@@ -31,7 +31,7 @@ Open the main BrainOS window and select **AI providers** in the top right. You c
 
 ## I can see a file but search misses its contents
 
-A file can appear in **Files** before its contents are searchable. Try the exact filename first. If that works, open the original and check that it contains the words you searched for. Content processing can also fail when the backend is unavailable.
+A file can appear in **Files** before its contents are searchable. Try the exact filename first. If that works, open the original and check that it contains the words you searched for. For semantic search, enable **Shared embeddings** with OpenRouter before indexing. Check provider credits and model access if summaries or embeddings are missing.
 
 Use **New Query** and the question box at the bottom of the page for these searches.
 
