@@ -1,3 +1,4 @@
+import { createInference, InferenceError } from "./inference.js";
 import { taskOptions, validateAssignments } from "./tasks.js";
 import { randomUUID } from "node:crypto";
 
@@ -5,12 +6,14 @@ const catalog = [
   {
     id: "groq", name: "Groq",
     keys: "https://console.groq.com/keys",
+    chat: "https://api.groq.com/openai/v1/chat/completions",
     endpoint: "https://api.groq.com/openai/v1/models",
     valid: data => Array.isArray(data),
   },
   {
     id: "openrouter", name: "OpenRouter",
     keys: "https://openrouter.ai/settings/keys",
+    chat: "https://openrouter.ai/api/v1/chat/completions",
     endpoint: "https://openrouter.ai/api/v1/key",
     valid: data => data && typeof data === "object" && !Array.isArray(data),
   },
@@ -71,7 +74,31 @@ export function createConnections(store, storage, openExternal, request = fetch)
     if (!available()) throw new ConnectionError("Unlock your system keyring to manage keys.");
   }
 
+  function unlock(row) {
+    requireStorage();
+    try {
+      return storage.decryptString(Buffer.from(row.encrypted, "base64"));
+    } catch {
+      throw new ConnectionError("Could not unlock this key. Replace it to reconnect.");
+    }
+  }
+
+  // Resolve on every call so changes to keys and assignments take effect immediately.
+  // Never substitute a recommendation for a missing or intentionally cleared assignment.
+  function resolveTask(task) {
+    const choice = store.get("assignments", {})[task.id];
+    if (!choice) throw new InferenceError("unassigned", `Choose a model for ${task.name} in Task models.`);
+    const row = rows().find(r => r.id === choice.connectionId);
+    const eligible = row && task.priority.some(p => p.provider === row.provider && p.model === choice.model);
+    if (!eligible) throw new InferenceError("invalid_assignment", `Review the connection and model for ${task.name}.`);
+    return {
+      provider: row.provider, connectionId: row.id, model: choice.model,
+      endpoint: provider(row.provider).chat, key: unlock(row),
+    };
+  }
+
   return {
+    infer: createInference(resolveTask, request),
     state,
     finish() {
       store.set({ completed: true, modelsReviewed: true });
@@ -113,15 +140,8 @@ export function createConnections(store, storage, openExternal, request = fetch)
       return state();
     },
     async test(id) {
-      requireStorage();
       const row = find(id);
-      let key;
-      try {
-        key = storage.decryptString(Buffer.from(row.encrypted, "base64"));
-      } catch {
-        throw new ConnectionError("Could not unlock this key. Replace it to reconnect.");
-      }
-      await verify(provider(row.provider), key, request);
+      await verify(provider(row.provider), unlock(row), request);
       return state();
     },
     remove(id) {
