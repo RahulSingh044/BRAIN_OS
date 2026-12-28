@@ -1,12 +1,6 @@
 
 export { }
 
-type User = {
-  id?: string
-  name: string
-  email: string
-}
-
 type FileNote = {
   title: string
   path: string
@@ -78,50 +72,6 @@ declare global {
     electronAPI: {
       app: {
         showMainWindow: () => Promise<{ success: boolean; error?: string }>
-      }
-
-      // =========================
-      // AUTH
-      // =========================
-      auth: {
-        login: (
-          user: { email: string; password: string }
-        ) => Promise<{ success: boolean; token?: string; error?: string }>
-
-        register: (
-          user: { name: string; email: string; password: string }
-        ) => Promise<{ success: boolean; token?: string; error?: string }>
-
-        me: () => Promise<{
-          success: boolean
-          user?: User
-          error?: string
-        }>
-
-        logout: () => Promise<{ success: boolean; error?: string }>
-      }
-
-      // =========================
-      // OAUTH
-      // =========================
-      Oauth: {
-        google: () => Promise<{ success: boolean; error?: string }>
-        googleCallback: (code: string) => Promise<{ success: boolean; error?: string }>
-      }
-
-      // =========================
-      // USER STORAGE
-      // =========================
-      user: {
-        save: (
-          user: User
-        ) => Promise<{ success: boolean; error?: string }>
-
-        get: () => Promise<{
-          success: boolean
-          user?: User
-          error?: string
-        }>
       }
 
       // =========================
@@ -205,11 +155,11 @@ declare global {
       // chats
       // =========================
       chats: {
-        newChat: (userId?: string, title?: string) => Promise<{ success: boolean; chatUUID?: string; error?: string }>
-        createWithFirstMessage: (userId: string, content: string) => Promise<{ success: boolean; chatUUID?: string; messageId?: string; error?: string }>
+        newChat: (title?: string) => Promise<{ success: boolean; chatUUID?: string; error?: string }>
+        createWithFirstMessage: (content: string) => Promise<{ success: boolean; chatUUID?: string; messageId?: string; error?: string }>
         saveMessage: (chatId: string, role: "user" | "assistant", content: string) => Promise<{ success: boolean; messageId?: string; error?: string }>
-        getRecentChats: (userId?: string) => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
-        getAllChats: (userId?: string, cursor?: string, limit?: number) => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
+        getRecentChats: () => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
+        getAllChats: (cursor?: string, limit?: number) => Promise<{ success: boolean; chats?: RecentChat[]; error?: string }>
         getChatById: (chatId: string) => Promise<{ success: boolean; chat?: Chat; error?: string }>
       }
     }

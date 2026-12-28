@@ -1,48 +1,7 @@
 "use client";
-import React, { useEffect, useState } from "react";
-import { Bell, Search, Settings, Loader2 } from "lucide-react";
-import { ProfileDropDown } from "./home/profileDropDown";
-
-interface UserData {
-  name: string;
-  email: string;
-}
+import { Bell, Search, Settings } from "lucide-react";
 
 const Navbar = () => {
-  const [user, setUser] = useState<UserData | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    async function fetchUser() {
-      try {
-        // Fetch fresh user data from API
-        const meRes = await window.electronAPI.auth.me();
-        if (meRes.success && meRes.user) {
-          if (isMounted) setUser(meRes.user);
-          return;
-        }
-        
-        // Fallback to store if /me fails
-        const data = await window.electronAPI.user.get();
-        if (data?.success && data.user) {
-          if (isMounted) setUser(data.user);
-        }
-      } catch (error) {
-        console.error("Failed to fetch user:", error);
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    }
-
-    fetchUser();
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
   return (
     <header className="flex justify-between items-center px-8 py-4 bg-[#0a0c10]/50 backdrop-blur-md border-b border-white/5">
       <div className="relative w-full max-w-md">
@@ -59,7 +18,6 @@ const Navbar = () => {
           <div className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full border border-[#0a0c10]" />
         </div>
         <Settings size={20} className="text-gray-400 cursor-pointer hover:text-white transition-colors" />
-        <ProfileDropDown user={user} loading={loading} />
       </div>
     </header>
   );

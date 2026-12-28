@@ -9,10 +9,8 @@ import {
   showMainWindow,
   allowAppQuit,
 } from "./window.js";
-import { registerAuthIPC } from "../ipc/auth.ipc.js";
 import { registerSemanticIPC } from "../ipc/semantic.ipc.js";
 import { registerFileIPC } from "../ipc/file.ipc.js";
-import { handleDeepLink } from "../Oauth/deepLinkHandler.js";
 import { registerAgentIPC } from "../ipc/agent.js";
 import { registerSpotlightIPC } from "../ipc/spotlight.ipc.js";
 import { registerStartup } from "./startup.js";
@@ -47,7 +45,6 @@ app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("disable-gpu");
 app.commandLine.appendSwitch("disable-software-rasterizer");
 
-
 // Ignore EPIPE errors on stdout/stderr in packaged apps on Windows
 process.on("uncaughtException", (err) => {
   if (err.code === "EPIPE") return;
@@ -68,17 +65,10 @@ let tray;
 let canQuit = false;
 let isStoppingAgent = false;
 
-// app.setAsDefaultProtocolClient("BRAINOS")
-
 // NOTE: Do NOT enable GlobalShortcutsPortal on Wayland — it routes shortcut
 // registration through the XDG portal which silently fails in most GNOME setups,
 // causing every globalShortcut.register() call to return false.
 // Electron's XWayland fallback handles global shortcuts reliably instead.
-
-app.on("open-url", (event, url) => {
-  event.preventDefault();
-  handleDeepLink(url);
-});
 
 // When a second launch attempt arrives, bring the existing window to focus.
 app.on("second-instance", () => {
@@ -146,7 +136,6 @@ app.whenReady().then(async () => {
     // Register IPC before any window can receive user input.
     registerIconProtocol();
     registerAppIPC();
-    registerAuthIPC();
     registerSemanticIPC();
     registerFileIPC();
     registerAgentIPC();
@@ -159,8 +148,6 @@ app.whenReady().then(async () => {
 
     // 4. Sync all local files to the database
     await syncFileSystem();
-
-
 
     createTray();
 
@@ -175,8 +162,6 @@ app.whenReady().then(async () => {
     } catch (err) {
       console.warn("[BrainOS] agent failed to start:", err.message);
     }
-
-    // startGoogleAuth();
 
     if (app.isPackaged) {
       const port = await startNextServer();
