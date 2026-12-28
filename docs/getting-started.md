@@ -20,9 +20,9 @@ If BrainOS is already running in the background, open its system tray menu and c
 On the **Connect your AI providers** screen, choose one of these paths.
 
 - **Try the app first.** Select **Skip for now**. You can add connections later from **AI providers** in the main window.
-- **Save a connection.** Choose **Groq** or **OpenRouter**, then follow the [provider setup guide](providers.md). After saving, add another connection or select **Continue**.
+- **Save a connection.** Choose **Groq** or **OpenRouter**, then follow the [provider setup guide](providers.md). After saving, add another connection or select **Choose models**. Review the [task recommendations](models.md) and select **Save and continue** or **Skip for now**.
 
-BrainOS remembers **Continue** or **Skip for now** on this device. If you already see **Brain OS Search**, you can start there.
+BrainOS remembers **Save and continue** or **Skip for now** on this device. If you already see **Brain OS Search**, you can start there.
 
 ## Import a folder
 

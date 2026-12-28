@@ -22,7 +22,7 @@ You can also open the dashboard using the key link at the top of the connection 
 3. Enter a unique **Connection name** of up to 60 characters. This label is visible in the app. Keep the key out of it.
 4. Paste the key into **API key**. Paste only the key, without quotes or the word `Bearer`.
 5. Select **Verify and save**. Wait for **Key verified and saved.** Check that the name appears under **Saved connections**.
-6. Repeat for any additional keys. Select **Continue** during onboarding or **Back to home** in settings.
+6. Repeat for any additional keys. Select **Choose models** during onboarding or **Task models** in settings to [review model choices](models.md).
 
 If verification fails, [check the error message](troubleshooting.md#provider-setup). You can cancel the form and try again later.
 
@@ -38,7 +38,7 @@ To switch from Groq to OpenRouter or vice versa, add a separate connection for t
 ## How do I remove or revoke a key?
 
 1. Under **Saved connections**, choose **Remove** beside the connection.
-2. Check the name, then select **Confirm removal**. The entry disappears from this device.
+2. Check the name, then select **Confirm removal**. The entry disappears from this device and its task assignments are cleared. Other connections are unchanged.
 3. To disable the key everywhere, revoke it in the provider’s dashboard linked above. Other apps using that key will also lose access.
 
 If a key was exposed, revoke it with the provider immediately. Create a new key and use **Replace key** in BrainOS. Never include keys in screenshots or support requests.

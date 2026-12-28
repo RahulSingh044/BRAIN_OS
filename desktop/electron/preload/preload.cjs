@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   providers: {
     state: () => ipcRenderer.invoke("providers:state"),
+    saveModels: (assignments) => ipcRenderer.invoke("providers:saveModels", assignments),
     finish: () => ipcRenderer.invoke("providers:finish"),
     openKeys: (provider) => ipcRenderer.invoke("providers:openKeys", provider),
     save: (input) => ipcRenderer.invoke("providers:save", input),

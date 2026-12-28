@@ -7,7 +7,7 @@ export function registerProviderIPC() {
   const service = createConnections(new Store({ name: "ai-providers" }), safeStorage,
     url => shell.openExternal(url));
 
-  for (const action of ["state", "save", "test", "remove", "openKeys", "finish"]) {
+  for (const action of ["state", "saveModels", "save", "test", "remove", "openKeys", "finish"]) {
     ipcMain.handle("providers:" + action, async (event, input) => {
       try {
         const frame = event.senderFrame;
