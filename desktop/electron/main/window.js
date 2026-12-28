@@ -10,7 +10,7 @@ let mainWindow;
 let isQuitting = false;
 const preloadPath = path.join(__dirname, "../preload/preload.cjs");
 
-function getAppURL() {
+export function getAppURL() {
     const isDev = !app.isPackaged;
 
     if (isDev) {

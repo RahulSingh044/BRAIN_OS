@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { Bell, Search, Settings } from "lucide-react";
 
 const Navbar = () => {
@@ -17,7 +18,9 @@ const Navbar = () => {
           <Bell size={20} className="text-gray-400 group-hover:text-white transition-colors" />
           <div className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full border border-[#0a0c10]" />
         </div>
-        <Settings size={20} className="text-gray-400 cursor-pointer hover:text-white transition-colors" />
+        <Link href="/providers" title="AI providers" className="flex items-center gap-2 text-sm text-gray-400 hover:text-white">
+          <Settings size={18} /> AI providers
+        </Link>
       </div>
     </header>
   );

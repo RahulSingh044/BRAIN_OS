@@ -7,6 +7,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     showMainWindow: () => ipcRenderer.invoke("app:show-main-window"),
   },
 
+  providers: {
+    state: () => ipcRenderer.invoke("providers:state"),
+    finish: () => ipcRenderer.invoke("providers:finish"),
+    openKeys: (provider) => ipcRenderer.invoke("providers:openKeys", provider),
+    save: (input) => ipcRenderer.invoke("providers:save", input),
+    test: (id) => ipcRenderer.invoke("providers:test", id),
+    remove: (id) => ipcRenderer.invoke("providers:remove", id),
+  },
+
   files: {
     getDesktopFiles: () => ipcRenderer.invoke("get-desktop-files"),
     open: (filePath) => ipcRenderer.invoke("open-file", filePath),

@@ -70,6 +70,7 @@ export type AppSearchResponse = {
 declare global {
   interface Window {
     electronAPI: {
+      providers: import("./providers").ProviderAPI
       app: {
         showMainWindow: () => Promise<{ success: boolean; error?: string }>
       }
