@@ -1,0 +1,122 @@
+import { randomUUID } from "node:crypto";
+
+const catalog = [
+  {
+    id: "groq", name: "Groq",
+    keys: "https://console.groq.com/keys",
+    endpoint: "https://api.groq.com/openai/v1/models",
+    valid: data => Array.isArray(data),
+  },
+  {
+    id: "openrouter", name: "OpenRouter",
+    keys: "https://openrouter.ai/settings/keys",
+    endpoint: "https://openrouter.ai/api/v1/key",
+    valid: data => data && typeof data === "object" && !Array.isArray(data),
+  },
+];
+
+export class ConnectionError extends Error {}
+
+function provider(id) {
+  const item = catalog.find(p => p.id === id);
+  if (!item) throw new ConnectionError("Choose a supported provider.");
+  return item;
+}
+
+async function verify(item, key, request) {
+  let response;
+  try {
+    response = await request(item.endpoint, {
+      headers: { Authorization: `Bearer ${key}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (response.ok && item.valid((await response.json()).data)) return;
+  } catch {
+    throw new ConnectionError("Could not reach the provider. Check your connection and retry.");
+  }
+  if ([401, 403].includes(response.status))
+    throw new ConnectionError("The provider rejected this key. Check the key and its permissions.");
+  if (response.status === 429)
+    throw new ConnectionError("Too many requests. Wait a moment and try again.");
+  throw new ConnectionError("The provider could not verify this key. Try again later.");
+}
+
+export function createConnections(store, storage, openExternal, request = fetch) {
+  const rows = () => store.get("connections", []);
+  const available = () => storage.isEncryptionAvailable() &&
+    !(process.platform === "linux" && storage.getSelectedStorageBackend() === "basic_text");
+
+  function state() {
+    return {
+      completed: store.get("completed", false),
+      secure: available(),
+      providers: catalog.map(({ id, name }) => ({ id, name })),
+      connections: rows().map(({ id, provider, name }) => ({ id, provider, name })),
+    };
+  }
+
+  function find(id) {
+    const row = rows().find(r => r.id === id);
+    if (!row) throw new ConnectionError("Connection no longer exists. Reload and try again.");
+    return row;
+  }
+
+  function requireStorage() {
+    if (!available()) throw new ConnectionError("Unlock your system keyring to manage keys.");
+  }
+
+  return {
+    state,
+    finish() {
+      store.set("completed", true);
+      return state();
+    },
+    async openKeys(id) {
+      await openExternal(provider(id).keys);
+      return state();
+    },
+    async save(input) {
+      requireStorage();
+      const item = provider(input?.provider);
+      const previous = input.id === undefined ? null : find(input.id);
+      if (previous && previous.provider !== item.id)
+        throw new ConnectionError("Add a new connection to change providers.");
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      const key = typeof input.key === "string" ? input.key.trim() : "";
+      if (!name || name.length > 60 || /[\r\n]|gsk_|sk-or-/i.test(name))
+        throw new ConnectionError("Enter a short connection name without credentials.");
+      if (!/^[!-~]{8,1024}$/.test(key) || name.includes(key))
+        throw new ConnectionError("Enter a valid API key in the key field only.");
+      await verify(item, key, request);
+      // Read again after network I/O so simultaneous saves cannot lose another connection.
+      const all = rows();
+      if (previous) find(previous.id);
+      if (all.some(r => r.id !== previous?.id && r.name.toLowerCase() === name.toLowerCase()))
+        throw new ConnectionError("That connection name is already in use.");
+      const row = {
+        id: previous?.id ?? randomUUID(), provider: item.id, name,
+        encrypted: storage.encryptString(key).toString("base64"),
+      };
+      store.set("connections", previous ? all.map(r => r.id === row.id ? row : r) : [...all, row]);
+      return state();
+    },
+    async test(id) {
+      requireStorage();
+      const row = find(id);
+      let key;
+      try {
+        key = storage.decryptString(Buffer.from(row.encrypted, "base64"));
+      } catch {
+        throw new ConnectionError("Could not unlock this key. Replace it to reconnect.");
+      }
+      await verify(provider(row.provider), key, request);
+      return state();
+    },
+    remove(id) {
+      find(id);
+      store.set("connections", rows().filter(r => r.id !== id));
+      return state();
+    },
+  };
+}

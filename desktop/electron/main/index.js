@@ -1,3 +1,4 @@
+import { registerProviderIPC } from "../ipc/providers.js";
 import dotenv from "dotenv";
 import { app, ipcMain, Menu, Tray, nativeImage } from "electron";
 import path from "path";
@@ -141,6 +142,7 @@ app.whenReady().then(async () => {
     registerAgentIPC();
     registerSessionIPC();
     registerChatsIPC();
+    registerProviderIPC();
     registerSpotlightIPC();
 
     // 1. Install terminal hook

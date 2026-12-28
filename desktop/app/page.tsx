@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import ProviderSetup from "@/components/ProviderSetup";
 
 export default function Home() {
-  redirect("/home");
+  return <ProviderSetup firstLaunch />;
 }
