@@ -1,7 +1,6 @@
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
-import { openSession, closeSession, openSessionChunk } from "./sessionStore.js";
+import { openSession, closeSession } from "./sessionStore.js";
 import { postSession, chunkSession } from "./postSession.js";
 import { FILE_WATCHER_LOG, MEMORY_SESSION } from "../paths.js";
 import { activeApps } from "../app-session/memory.store.js";
@@ -153,7 +152,6 @@ export class SessionDetector {
     };
     this._currentChunkIndex = this._currentSession.chunks.length;
     this._currentSession.chunks.push(this._currentChunk);
-    openSessionChunk(this._currentSession.id, this._currentChunkIndex, startedAt);
     writeSessionFile(this._currentSession);
     this._startChunkTimer();
   }

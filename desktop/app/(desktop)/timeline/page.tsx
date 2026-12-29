@@ -48,7 +48,7 @@ export default function TimelinePage() {
     const { data, isPending } = useQuery({
         queryKey: ["sessions"],
         queryFn: () => window.electronAPI.sessions.memoryTimeline(),
-        staleTime: 1000 * 60 * 5,
+        refetchInterval: 5_000,
         gcTime: 1000 * 60 * 10,
     })
 

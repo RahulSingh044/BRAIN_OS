@@ -85,8 +85,9 @@ const getIconBg = (iconKey) => {
 
 const getFallbackTitle = (session) => {
     if (session.dominant_app) return `${session.dominant_app} session`;
-    if (session.session_type) return `${session.session_type} session`;
-    return "Untitled session";
+    if (session.status === "open") return "Activity in progress";
+    if (session.type && session.type !== "mixed") return `${session.type} session`;
+    return "Desktop activity";
 };
 
 const getFooter = (session) => {
@@ -99,33 +100,32 @@ const getFooter = (session) => {
     return parts.length > 0 ? parts.join(" - ") : undefined;
 };
 
-const formatTimelineItem = (session, nowMs, activeSessionId) => {
+const formatTimelineItem = (session, nowMs) => {
     const startedAt = session.started_at ?? Date.now();
     const iconKey = getIconKey(session);
 
     return {
         id: session.id,
-        title: session.title || getFallbackTitle(session),
+        title: session.title?.trim() || getFallbackTitle(session),
         time: formatRelativeTime(startedAt, nowMs),
         timestamp: formatClockTime(startedAt),
         description: session.summary || session.dominant_dir || "No summary available yet.",
         iconKey,
         iconBg: getIconBg(iconKey),
-        type: session.session_type ?? "mixed",
+        type: session.type ?? "mixed",
         footer: getFooter(session),
-        isActive: session.id === activeSessionId || session.status === "open"
+        isActive: session.status === "open"
     };
 };
 
 const formatMemoryTimeline = (sessions) => {
     const now = new Date();
     const nowMs = now.getTime();
-    const activeSessionId = sessions[0]?.id;
     const groups = new Map();
 
     for (const session of sessions) {
         const label = getGroupLabel(session.started_at, now);
-        const item = formatTimelineItem(session, nowMs, activeSessionId);
+        const item = formatTimelineItem(session, nowMs);
 
         if (!groups.has(label)) {
             groups.set(label, { label, items: [] });

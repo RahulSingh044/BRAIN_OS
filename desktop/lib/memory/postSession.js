@@ -8,17 +8,23 @@ import { TRASH } from "../paths.js";
 import { updateSessionSummary, updateSessionChunk } from "./sessionStore.js";
 
 async function summarizeActivity(kind, payload, fallback) {
-    if (!backgroundEnabled("timeline")) return { ...fallback, importance: 0.5, embedding: null };
-    const { json } = await infer("timeline", timelinePrompt(kind, payload));
-    if (typeof json.summary !== "string" || !json.summary.trim()) throw new Error("Missing activity summary.");
-    const summary = json.summary.trim();
-    return {
-        title: typeof json.title === "string" && json.title.trim() ? json.title.slice(0, 120) : fallback.title,
-        summary,
-        chunkType: ["coding", "browsing", "writing"].includes(json.chunkType) ? json.chunkType : "mixed",
-        importance: Number.isFinite(json.importance) ? Math.max(0, Math.min(1, json.importance)) : 0.5,
-        embedding: await embedSummary(summary),
-    };
+    const local = { ...fallback, importance: 0.5, embedding: null };
+    try {
+        if (!backgroundEnabled("timeline")) return local;
+        const { json } = await infer("timeline", timelinePrompt(kind, payload));
+        if (typeof json.summary !== "string" || !json.summary.trim()) throw new Error("Missing activity summary.");
+        const summary = json.summary.trim();
+        return {
+            title: typeof json.title === "string" && json.title.trim() ? json.title.trim().slice(0, 120) : fallback.title,
+            summary,
+            chunkType: ["coding", "browsing", "writing"].includes(json.chunkType) ? json.chunkType : "mixed",
+            importance: Number.isFinite(json.importance) ? Math.max(0, Math.min(1, json.importance)) : 0.5,
+            embedding: await embedSummary(summary),
+        };
+    } catch (error) {
+        console.warn("[Memory] Using local activity summary:", error.code ?? "unavailable");
+        return local;
+    }
 }
 
 function readChunk(sessionOrPath, chunkIndex) {
@@ -54,7 +60,7 @@ function writeChunkResultToFile(filePath, chunkIndex, result) {
     if (!chunks || !chunks[chunkIndex]) return;
 
     chunks[chunkIndex] = { ...chunks[chunkIndex], ...result };
-    payload.session = { ...payload.session, chunks };
+    payload.session = { ...(payload.session ?? payload), chunks };
     fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
 }
 
@@ -98,14 +104,10 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
     const sessionId = chunk.id;
     const events = processEvents(chunk.events ?? []);
 
-    // Derive dominantApp: pick the app with the highest focusTime that was
-    // active at or before this chunk ended (uses the now-serialized apps array).
-    const sessionObj = filePath ? getSessionPayload(filePath) : null;
-    const dominantApp = Array.isArray(sessionObj?.apps) && sessionObj.apps.length > 0
-        ? (sessionObj.apps
-            .filter(a => a.startedAt <= (chunk.endedAt ?? Date.now()))
-            .sort((a, b) => (b.focusTime ?? 0) - (a.focusTime ?? 0))[0]?.appName ?? null)
-        : null;
+    const apps = Array.isArray(chunk.apps) ? chunk.apps : Array.from(chunk.apps?.values() ?? []);
+    const dominantApp = apps
+        .filter(app => app.appName)
+        .sort((a, b) => (b.focusTime ?? 0) - (a.focusTime ?? 0))[0]?.appName ?? null;
 
     markSessionFile(filePath, { status: "processing", processingStartedAt: Date.now() });
 
@@ -114,7 +116,7 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
             started_at: chunk.startedAt, ended_at: chunk.endedAt, dominantApp, events,
         }, {
             title: dominantApp || "Desktop activity", chunkType: "mixed",
-            summary: `${events.length} recorded events${dominantApp ? " in " + dominantApp : ""}.`,
+            summary: `${chunk.events?.length ?? 0} recorded events${dominantApp ? " in " + dominantApp : ""}.`,
         });
 
         let embeddingVec = null;
@@ -153,33 +155,22 @@ export async function chunkSession(sessionOrPath, chunkIndex) {
 }
 
 export const postSession = async (sessionFilePath) => {
-    let sessionObj = getSessionPayload(sessionFilePath);
+    const pending = getSessionPayload(sessionFilePath);
+    if (!pending.id) throw new Error("Session ID is missing.");
 
-    // Process any chunks that lack a summary (e.g. from shutdown or failed processing)
-    if (sessionObj.chunks && sessionObj.chunks.length > 0) {
-        let needsRefresh = false;
-        for (let i = 0; i < sessionObj.chunks.length; i++) {
-            const chunk = sessionObj.chunks[i];
-            if (!chunk.summary && chunk.events && chunk.events.length > 0) {
-                console.log(`[Memory] Processing missing chunk ${i} before session post`);
-                try {
-                    await chunkSession(sessionFilePath, i);
-                    needsRefresh = true;
-                } catch (err) {
-                    console.error(`[Memory] Failed to process chunk ${i}:`, err.message);
-                }
-            }
-        }
-        if (needsRefresh) {
-            sessionObj = getSessionPayload(sessionFilePath);
+    // Keep the file available for retry if a chunk cannot be saved.
+    for (const [index, chunk] of (pending.chunks ?? []).entries()) {
+        if (!chunk.summary && chunk.events?.length) {
+            await chunkSession(sessionFilePath, index);
         }
     }
 
-    const chunksPayload = (sessionObj.chunks || []).map((chunk) => ({
-        title: chunk.title || "Untitled activity",
+    const sessionObj = getSessionPayload(sessionFilePath);
+    const chunksPayload = (sessionObj.chunks ?? []).filter(chunk => chunk.summary).map(chunk => ({
+        title: chunk.title || "Desktop activity",
         chunkType: chunk.chunkType || "mixed",
         importance: typeof chunk.importance === "number" ? chunk.importance : 0.5,
-        summary: chunk.summary || "No summary available.",
+        summary: chunk.summary,
     }));
 
     markSessionFile(sessionFilePath, { status: "processing", processingStartedAt: Date.now() });
@@ -195,12 +186,9 @@ export const postSession = async (sessionFilePath) => {
             embeddingVec = new Float32Array(embedding);
         }
 
-        if (!sessionObj.id) {
-            console.warn("[Session] Skipping summary update: session ID is missing.");
-            return;
-        }
-
         updateSessionSummary(sessionObj.id, {
+            startedAt: sessionObj.startedAt,
+            endedAt: sessionObj.endedAt,
             sessionType: sessionObj.sessionType || null,
             dominantApp: sessionObj.dominantApp || null,
             dominantDir: sessionObj.dominantDir || null,
