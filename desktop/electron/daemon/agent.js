@@ -20,7 +20,7 @@ import path from "path";
 import { PID_FILE, READY_FILE } from "../../lib/paths.js";
 import { SessionDetector } from "../../lib/memory/sessionDetechtor.js";
 import { startBrowserServer } from "../../lib/browser/server.js";
-import { recoverMemorySessions } from "../../lib/memory/sessionRecovery.js";
+import { listPendingSessionFiles, recoverMemorySessions } from "../../lib/memory/sessionRecovery.js";
 import { startAppTracker } from "../../lib/app-session/tracker.js";
 
 // ── track everything we start so shutdown can stop it cleanly ──
@@ -32,6 +32,8 @@ const state = {
   sessionDetector: null,
   keepAliveInterval: null,
   started: false,
+  recoveryController: null,
+  recoveryRetry: null,
 };
 
 // ── write PID so main app and OS startup can find this process ──
@@ -61,6 +63,9 @@ function markReady() {
 async function shutdown(signal, { exitProcess = false } = {}) {
   if (state.isShuttingDown) return;
   state.isShuttingDown = true;
+  state.recoveryController?.abort();
+  clearTimeout(state.recoveryRetry);
+  state.recoveryRetry = null;
 
   console.log(`[BrainOS Agent] shutting down (${signal})`);
   if (state.keepAliveInterval) {
@@ -108,13 +113,10 @@ export async function startAgent() {
 
   try {
 
-    // Recover any memory sessions that were left open or unprocessed.
-    const recoveredSessions = await recoverMemorySessions();
-    if (recoveredSessions.recovered || recoveredSessions.posted || recoveredSessions.trashed) {
-      console.log(
-        `[BrainOS Agent] recovered memory sessions: closed=${recoveredSessions.recovered}, posted=${recoveredSessions.posted}, trashed=${recoveredSessions.trashed}`
-      );
-    }
+    // Capture candidates before any watcher can create a session for this run.
+    const pendingSessionFiles = listPendingSessionFiles();
+    const recoveryController = new AbortController();
+    state.recoveryController = recoveryController;
 
     // Session Detector
     const sessionDetector = new SessionDetector({
@@ -174,15 +176,7 @@ export async function startAgent() {
     state.started = true;
     console.log(`[BrainOS Agent] ready (pid ${process.pid})`);
 
-    // Retry closed session files that could not be summarized on the first pass.
-    setTimeout(async () => {
-      const retry = await recoverMemorySessions({ recoverOpen: false });
-      if (retry.recovered || retry.posted || retry.trashed) {
-        console.log(
-          `[BrainOS Agent] retried memory sessions: closed=${retry.recovered}, posted=${retry.posted}, trashed=${retry.trashed}`
-        );
-      }
-    }, 2 * 60000);
+    void recoverStartupSessions(pendingSessionFiles, recoveryController.signal);
 
     // keep process alive — nothing else does this
     state.keepAliveInterval = setInterval(() => { }, 1 << 30);
@@ -193,6 +187,31 @@ export async function startAgent() {
     console.error("[BrainOS Agent] startup failed:", err);
     clearPid();
     throw err;
+  }
+}
+
+async function recoverStartupSessions(files, signal) {
+  if (!files.length) return;
+
+  const recover = async () => {
+    try {
+      const { recovered, posted, trashed } = await recoverMemorySessions(files, { signal });
+      if (recovered || posted || trashed) {
+        console.log(
+          `[BrainOS Agent] recovered memory sessions: closed=${recovered}, posted=${posted}, trashed=${trashed}`
+        );
+      }
+    } catch (error) {
+      console.error("[BrainOS Agent] memory recovery failed:", error.message);
+    }
+  };
+
+  await recover();
+  if (!signal.aborted) {
+    state.recoveryRetry = setTimeout(() => {
+      state.recoveryRetry = null;
+      void recover();
+    }, 2 * 60_000);
   }
 }
 

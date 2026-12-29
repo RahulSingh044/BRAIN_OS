@@ -82,7 +82,9 @@ export const closeSession = (session) => {
 export const updateSessionSummary = (sessionId, data) => {
     const stmt = db.prepare(`
         UPDATE sessions
-        SET session_type = @session_type,
+        SET ended_at = COALESCE(@ended_at, ended_at),
+            duration_ms = COALESCE(@duration_ms, duration_ms),
+            session_type = @session_type,
             dominant_app = @dominant_app,
             dominant_dir = @dominant_dir,
             title = @title,
@@ -94,6 +96,8 @@ export const updateSessionSummary = (sessionId, data) => {
     `);
     stmt.run({
         id: sessionId,
+        ended_at: data.endedAt ?? null,
+        duration_ms: data.endedAt && data.startedAt != null ? Math.max(0, data.endedAt - data.startedAt) : null,
         session_type: data.sessionType ?? null,
         dominant_app: data.dominantApp ?? null,
         dominant_dir: data.dominantDir ?? null,
@@ -102,14 +106,6 @@ export const updateSessionSummary = (sessionId, data) => {
         embedding: data.embedding ?? null,
         importance: data.importance ?? 0.5,
     });
-}
-
-export const openSessionChunk = (sessionId, chunkIndex, startedAt) => {
-    const stmt = db.prepare(`
-        INSERT INTO session_chunks (session_id, chunk_index, started_at)
-        VALUES (?, ?, ?)
-    `);
-    stmt.run(sessionId, chunkIndex, startedAt);
 }
 
 export const updateSessionChunk = (sessionId, chunk) => {
@@ -172,20 +168,22 @@ export const getMemoryTimelineEntries = () => {
     const stmt = db.prepare(`
         SELECT
             'chunk' AS source,
-            session_id || ':' || chunk_index AS id,
-            session_id,
-            chunk_index,
-            started_at,
-            ended_at,
-            duration_ms,
-            type,
-            dominant_app,
-            dominant_dir,
-            title,
-            summary,
-            importance,
-            CASE WHEN summary IS NULL THEN 'open' ELSE 'processed' END AS status
-        FROM session_chunks
+            c.session_id || ':' || c.chunk_index AS id,
+            c.session_id,
+            c.chunk_index,
+            c.started_at,
+            c.ended_at,
+            c.duration_ms,
+            c.type,
+            c.dominant_app,
+            c.dominant_dir,
+            c.title,
+            c.summary,
+            c.importance,
+            CASE WHEN c.summary IS NULL THEN 'closed' ELSE 'processed' END AS status
+        FROM session_chunks c
+        JOIN sessions s ON s.id = c.session_id
+        WHERE s.status = 'open' AND c.ended_at IS NOT NULL
 
         UNION ALL
 
@@ -205,10 +203,10 @@ export const getMemoryTimelineEntries = () => {
             s.importance,
             s.status
         FROM sessions s
-        WHERE NOT EXISTS (
+        WHERE s.status IS NOT 'open' OR NOT EXISTS (
             SELECT 1
             FROM session_chunks sc
-            WHERE sc.session_id = s.id
+            WHERE sc.session_id = s.id AND sc.ended_at IS NOT NULL
         )
 
         ORDER BY started_at DESC
