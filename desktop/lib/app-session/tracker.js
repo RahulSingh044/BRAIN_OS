@@ -1,30 +1,38 @@
-import { trackProcess } from "./process-tracker.js";
+import { closeTrackedApps, trackProcess } from "./process-tracker.js";
 import { trackFocus } from "./session-manager.js";
 
 export function startAppTracker({ onEvent }) {
     console.log("[App-Session] Starting app tracker");
 
-    // Run immediately on startup, don't wait for first interval
-    runProcess(onEvent);
-    runFocus(onEvent);
+    const controller = new AbortController();
+    const options = { onEvent, signal: controller.signal };
+    const processTimer = startPolling(trackProcess, options, 5000);
+    const focusTimer = startPolling(trackFocus, options, 1000);
 
-    setInterval(() => runProcess(onEvent), 5000);
-    setInterval(() => runFocus(onEvent), 1000);
+    return {
+        stop() {
+            controller.abort();
+            clearInterval(processTimer);
+            clearInterval(focusTimer);
+            closeTrackedApps(Date.now());
+        }
+    };
 }
 
-async function runProcess(onEvent) {
-    try {
-        // console.log("[App-Session] trackProcess tick");
-        await trackProcess({ onEvent });
-    } catch (err) {
-        console.error("[App-Session] trackProcess error:", err);
+function startPolling(track, options, intervalMs) {
+    let running = false;
+    async function poll() {
+        if (running || options.signal.aborted) return;
+        running = true;
+        try {
+            await track(options);
+        } catch (error) {
+            console.error(`[App-Session] ${track.name} failed:`, error);
+        } finally {
+            running = false;
+        }
     }
-}
 
-async function runFocus(onEvent) {
-    try {
-        await trackFocus({ onEvent });
-    } catch (err) {
-        console.error("[App-Session] trackFocus error:", err);
-    }
+    void poll();
+    return setInterval(poll, intervalMs);
 }

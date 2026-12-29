@@ -1,4 +1,5 @@
 import express from "express";
+import { withActivityTransaction } from "../activityDb.js";
 import { insertBrowserEvent } from "./browser.js";
 
 const DEFAULT_PORT = 3456;
@@ -51,11 +52,11 @@ export function startBrowserServer({ port = DEFAULT_PORT, host = DEFAULT_HOST, o
     app.post("/api/browser/events", (req, res) => {
         try {
             const browserEvent = buildBrowserSessionEvent(req.body ?? {});
-            const inserted = insertBrowserEvent(browserEvent);
-
-            if (inserted.changes > 0) {
-                onEvent?.(browserEvent);
-            }
+            const inserted = withActivityTransaction(() => {
+                const saved = insertBrowserEvent(browserEvent);
+                if (saved.changes > 0) onEvent?.(saved);
+                return saved;
+            });
 
             res.status(201).json({
                 ok: true,

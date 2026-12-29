@@ -1,20 +1,6 @@
-import Database from "better-sqlite3";
-import { DATABASE } from "../paths.js";
-import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
-import path from "path";
-import fs from "fs";
-import crypto from "crypto";
-
-// Ensure the db directory exists.
-const dbDir = path.dirname(DATABASE);
-if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-}
-
-// Initialize db connection
-const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
-loadSQLiteVec(db);
+import crypto from "node:crypto";
+import "../app-session/db-client.js";
+import { activityDb as db } from "../activityDb.js";
 
 db.exec(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -53,110 +39,180 @@ db.exec(`
 
         FOREIGN KEY (session_id) REFERENCES sessions(id)
     );
+
+    CREATE TABLE IF NOT EXISTS chunk_events (
+        chunk_id INTEGER NOT NULL REFERENCES session_chunks(id) ON DELETE CASCADE,
+        source TEXT NOT NULL CHECK (source IN ('terminal', 'browser', 'file')),
+        event_id TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (chunk_id, source, event_id),
+        UNIQUE (source, event_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS chunk_app_activity (
+        chunk_id INTEGER NOT NULL REFERENCES session_chunks(id) ON DELETE CASCADE,
+        app_session_id TEXT NOT NULL REFERENCES app_sessions(id) ON DELETE CASCADE,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        window_title TEXT NOT NULL DEFAULT '',
+        is_focused INTEGER NOT NULL DEFAULT 0,
+        focused_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (chunk_id, app_session_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chunk_app_session ON chunk_app_activity(app_session_id);
 `);
 
-export const openSession = () => {
+export function openSession(startedAt) {
     const id = crypto.randomUUID();
-    const stmt = db.prepare(`INSERT INTO sessions (id, started_at) VALUES (?, ?)`);
-    stmt.run(id, Date.now());
+    db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, startedAt);
     return id;
-};
-
-export const closeSession = (session) => {
-    if (!session || !session.id || !session.endedAt) return;
-    const duration_ms = session.endedAt - session.startedAt;
-    const stmt = db.prepare(`
-        UPDATE sessions
-        SET ended_at = @ended_at,
-            duration_ms = @duration_ms,
-            status = 'closed'
-        WHERE id = @id
-    `);
-    stmt.run({
-        id: session.id,
-        ended_at: session.endedAt,
-        duration_ms: duration_ms > 0 ? duration_ms : 0
-    });
-};
-
-export const updateSessionSummary = (sessionId, data) => {
-    const stmt = db.prepare(`
-        UPDATE sessions
-        SET ended_at = COALESCE(@ended_at, ended_at),
-            duration_ms = COALESCE(@duration_ms, duration_ms),
-            session_type = @session_type,
-            dominant_app = @dominant_app,
-            dominant_dir = @dominant_dir,
-            title = @title,
-            summary = @summary,
-            embedding = @embedding,
-            importance = @importance,
-            status = 'processed'
-        WHERE id = @id
-    `);
-    stmt.run({
-        id: sessionId,
-        ended_at: data.endedAt ?? null,
-        duration_ms: data.endedAt && data.startedAt != null ? Math.max(0, data.endedAt - data.startedAt) : null,
-        session_type: data.sessionType ?? null,
-        dominant_app: data.dominantApp ?? null,
-        dominant_dir: data.dominantDir ?? null,
-        title: data.title ?? null,
-        summary: data.summary ?? null,
-        embedding: data.embedding ?? null,
-        importance: data.importance ?? 0.5,
-    });
 }
 
-export const updateSessionChunk = (sessionId, chunk) => {
-    let stmt = db.prepare(`
-        UPDATE session_chunks
-        SET ended_at = @ended_at,
-            duration_ms = @duration_ms,
-            type = @type,
-            dominant_app = @dominant_app,
-            dominant_dir = @dominant_dir,
-            title = @title,
-            summary = @summary,
-            embedding = @embedding,
-            importance = @importance
-        WHERE session_id = @session_id AND chunk_index = @chunk_index
-    `);
-    
-    const info = stmt.run({
-        session_id: sessionId,
-        chunk_index: chunk.chunkIndex,
-        ended_at: chunk.endedAt,
-        duration_ms: chunk.endedAt - chunk.startedAt,
-        type: chunk.type ?? null,
-        dominant_app: chunk.dominantApp ?? null,
-        dominant_dir: chunk.dominantDir ?? null,
-        title: chunk.title ?? null,
-        summary: chunk.summary ?? null,
-        embedding: chunk.embedding ?? null,
-        importance: chunk.importance ?? 0.5
-    });
+export function openSessionChunk(sessionId, chunkIndex, startedAt) {
+    const { lastInsertRowid } = db.prepare(`
+        INSERT INTO session_chunks (session_id, chunk_index, started_at) VALUES (?, ?, ?)
+    `).run(sessionId, chunkIndex, startedAt);
+    return Number(lastInsertRowid);
+}
 
-    if (info.changes === 0) {
-        stmt = db.prepare(`
-            INSERT INTO session_chunks (session_id, chunk_index, started_at, ended_at, duration_ms, type, dominant_app, dominant_dir, title, summary, embedding, importance)
-            VALUES (@session_id, @chunk_index, @started_at, @ended_at, @duration_ms, @type, @dominant_app, @dominant_dir, @title, @summary, @embedding, @importance)
-        `);
-        stmt.run({
-            session_id: sessionId,
-            chunk_index: chunk.chunkIndex,
-            started_at: chunk.startedAt,
-            ended_at: chunk.endedAt,
-            duration_ms: chunk.endedAt - chunk.startedAt,
-            type: chunk.type ?? null,
-            dominant_app: chunk.dominantApp ?? null,
-            dominant_dir: chunk.dominantDir ?? null,
-            title: chunk.title ?? null,
-            summary: chunk.summary ?? null,
-            embedding: chunk.embedding ?? null,
-            importance: chunk.importance ?? 0.5
+const linkEvent = db.prepare(`
+    INSERT INTO chunk_events (chunk_id, source, event_id, timestamp_ms)
+    VALUES (?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING
+`);
+
+export function linkChunkEvent(chunkId, event, timestamp) {
+    linkEvent.run(chunkId, event.entryType, event.id, timestamp);
+}
+
+const observeApp = db.prepare(`
+    INSERT INTO chunk_app_activity
+        (chunk_id, app_session_id, first_seen_at, last_seen_at, window_title, is_focused)
+    VALUES (@chunkId, @id, @at, @at, @title, @focused)
+    ON CONFLICT(chunk_id, app_session_id) DO UPDATE SET
+        focused_ms = focused_ms + CASE WHEN is_focused = 1 THEN max(0, excluded.last_seen_at - last_seen_at) ELSE 0 END,
+        last_seen_at = max(last_seen_at, excluded.last_seen_at),
+        window_title = excluded.window_title,
+        is_focused = excluded.is_focused
+`);
+
+export function observeChunkApps(chunkId, apps, at) {
+    for (const app of apps) {
+        observeApp.run({
+            chunkId, id: app.id, at, title: app.title ?? "", focused: app.state === "FOCUSED" ? 1 : 0,
         });
     }
+}
+
+export function closeSessionChunk(chunkId, endedAt) {
+    db.prepare(`
+        UPDATE session_chunks
+        SET ended_at = max(started_at, ?), duration_ms = max(0, ? - started_at)
+        WHERE id = ? AND ended_at IS NULL
+    `).run(endedAt, endedAt, chunkId);
+}
+
+export function closeSession(sessionId, endedAt) {
+    db.prepare(`
+        UPDATE sessions
+        SET ended_at = max(started_at, ?), duration_ms = max(0, ? - started_at), status = 'closed'
+        WHERE id = ? AND ended_at IS NULL
+    `).run(endedAt, endedAt, sessionId);
+}
+
+// Run before capture starts. Existing closed records are left ready for the summary worker.
+export const sealInterruptedSessions = db.transaction(() => {
+    const openChunks = db.prepare(`
+        SELECT c.id, max(c.started_at,
+            coalesce((SELECT max(e.timestamp_ms) FROM chunk_events e WHERE e.chunk_id = c.id), 0),
+            coalesce((SELECT max(a.last_seen_at) FROM chunk_app_activity a WHERE a.chunk_id = c.id), 0)
+        ) AS ended_at FROM session_chunks c WHERE c.ended_at IS NULL
+    `).all();
+    for (const chunk of openChunks) closeSessionChunk(chunk.id, chunk.ended_at);
+
+    const openSessions = db.prepare(`
+        SELECT s.id, max(s.started_at, coalesce(max(c.ended_at), 0)) AS ended_at
+        FROM sessions s LEFT JOIN session_chunks c ON c.session_id = s.id
+        WHERE s.ended_at IS NULL GROUP BY s.id
+    `).all();
+    for (const session of openSessions) closeSession(session.id, session.ended_at);
+
+    db.prepare(`
+        UPDATE app_sessions
+        SET ended_at = max(started_at, coalesce((
+            SELECT max(a.last_seen_at) FROM chunk_app_activity a WHERE a.app_session_id = app_sessions.id
+        ), 0)),
+        duration_seconds = round((max(started_at, coalesce((
+            SELECT max(a.last_seen_at) FROM chunk_app_activity a WHERE a.app_session_id = app_sessions.id
+        ), 0)) - started_at) / 1000.0)
+        WHERE ended_at IS NULL
+    `).run();
+});
+
+export function getReadyChunks() {
+    return db.prepare(`
+        SELECT c.* FROM session_chunks c
+        WHERE c.ended_at IS NOT NULL AND c.summary IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM chunk_events e
+              LEFT JOIN fs_node_history h ON h.id = e.event_id
+              WHERE e.chunk_id = c.id AND e.source = 'file' AND h.processed_at IS NULL
+          )
+        ORDER BY c.ended_at, c.id LIMIT 16
+    `).all();
+}
+
+export function getReadySessions() {
+    return db.prepare(`
+        SELECT s.* FROM sessions s
+        WHERE s.ended_at IS NOT NULL AND s.status = 'closed'
+          AND NOT EXISTS (
+              SELECT 1 FROM session_chunks c WHERE c.session_id = s.id AND c.summary IS NULL
+          )
+        ORDER BY s.ended_at, s.id LIMIT 16
+    `).all();
+}
+
+export function getChunkActivity(chunkId) {
+    const events = db.prepare(`
+        SELECT e.source AS entryType, e.timestamp_ms,
+               t.command, t.cwd, t.exit_code,
+               b.url, b.title, b.description, b.text, b.duration, b.selected,
+               h.event_type AS type, n.path, m.summary AS fileSummary, h.prev_summary AS previousSummary
+        FROM chunk_events e
+        LEFT JOIN terminal_events t ON e.source = 'terminal' AND e.event_id = t.id
+        LEFT JOIN browser_events b ON e.source = 'browser' AND e.event_id = b.id
+        LEFT JOIN fs_node_history h ON e.source = 'file' AND e.event_id = h.id
+        LEFT JOIN fs_nodes n ON n.id = h.node_id
+        LEFT JOIN fs_metadata m ON m.node_id = h.node_id
+        WHERE e.chunk_id = ? ORDER BY e.timestamp_ms
+    `).all(chunkId).map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)));
+    const apps = db.prepare(`
+        SELECT s.app_name, a.window_title, a.focused_ms
+        FROM chunk_app_activity a JOIN app_sessions s ON s.id = a.app_session_id
+        WHERE a.chunk_id = ? ORDER BY a.focused_ms DESC, a.first_seen_at
+    `).all(chunkId);
+    return { events, apps };
+}
+
+export function getSessionChunks(sessionId) {
+    return db.prepare("SELECT title, type, summary, importance, dominant_app FROM session_chunks WHERE session_id = ? ORDER BY chunk_index").all(sessionId);
+}
+
+export function updateSessionSummary(sessionId, data) {
+    db.prepare(`
+        UPDATE sessions SET session_type = @type, dominant_app = @dominantApp,
+            title = @title, summary = @summary, embedding = @embedding, importance = @importance,
+            status = 'processed'
+        WHERE id = @id AND status = 'closed'
+    `).run({ id: sessionId, ...data });
+}
+
+export function updateSessionChunk(chunkId, data) {
+    db.prepare(`
+        UPDATE session_chunks SET type = @type, dominant_app = @dominantApp, dominant_dir = @dominantDir,
+            title = @title, summary = @summary, embedding = @embedding, importance = @importance
+        WHERE id = @id AND ended_at IS NOT NULL AND summary IS NULL
+    `).run({ id: chunkId, ...data });
 }
 
 export const getAllSessions = () => {
@@ -213,10 +269,3 @@ export const getMemoryTimelineEntries = () => {
     `);
     return stmt.all();
 }
-
-
-// Ensure clean shutdown
-process.on("exit", () => db.close());
-process.on("SIGHUP", () => process.exit(128 + 1));
-process.on("SIGINT", () => process.exit(128 + 2));
-process.on("SIGTERM", () => process.exit(128 + 15));

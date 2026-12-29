@@ -152,7 +152,9 @@ function ensureTables(db) {
             change_magnitude     REAL,
             session_uuid         TEXT,
             change_trigger       TEXT,
-            captured_at          INTEGER DEFAULT (unixepoch('now') * 1000)
+            captured_at          INTEGER DEFAULT (unixepoch('now') * 1000),
+            event_type           TEXT,
+            processed_at         INTEGER
         );
         CREATE TABLE IF NOT EXISTS sessions (
             id             TEXT PRIMARY KEY,

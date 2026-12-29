@@ -1,19 +1,6 @@
-import Database from "better-sqlite3";
-import { DATABASE } from "../paths.js";
-import path from "path";
-import fs from "fs";
+import { activityDb as db } from "../activityDb.js";
+export { db };
 
-// Ensure the db directory exists.
-const dbDir = path.dirname(DATABASE);
-if (!fs.existsSync(dbDir)) {
-  fs.mkdirSync(dbDir, { recursive: true });
-}
-
-// Initialize db connection
-export const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
-
-// Initialize the table
 db.exec(`
     CREATE TABLE IF NOT EXISTS app_sessions (
       id TEXT PRIMARY KEY,

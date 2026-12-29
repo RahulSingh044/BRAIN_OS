@@ -3,7 +3,6 @@ import os from "os";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { FILE_WATCHER_LOG } from "../paths.js";
 
 let subscription = null;
 let broadcastEvent = null;
@@ -148,44 +147,10 @@ function shouldIgnoreEventPath(filePath, { home, ignoredDirs }) {
   return isNoisyFile(filePath);
 }
 
-function ensureWatcherLogFile() {
-  try {
-    const stat = fs.statSync(FILE_WATCHER_LOG);
-    if (stat.isDirectory()) {
-      fs.rmSync(FILE_WATCHER_LOG, { recursive: true, force: true });
-    }
-  } catch {}
-
-  if (!fs.existsSync(FILE_WATCHER_LOG)) {
-    fs.mkdirSync(path.dirname(FILE_WATCHER_LOG), { recursive: true });
-    fs.writeFileSync(FILE_WATCHER_LOG, "[]", "utf8");
-  }
-}
-
-function readWatcherLog() {
-  ensureWatcherLogFile();
-  try {
-    const raw = fs.readFileSync(FILE_WATCHER_LOG, "utf8").trim();
-    if (!raw) return [];
-    const entries = JSON.parse(raw);
-    return Array.isArray(entries) ? entries : [];
-  } catch (err) {
-    console.error("[WATCHER LOG ERROR]", err.message);
-    return [];
-  }
-}
-
-function appendWatcherLog(entry) {
-  const entries = readWatcherLog();
-  entries.push(entry);
-  fs.writeFileSync(FILE_WATCHER_LOG, JSON.stringify(entries, null, 2), "utf8");
-}
-
 export async function startGlobalWatcher({ onEvent, ...options } = {}) {
   if (subscription) return;
 
   const home = os.homedir();
-  ensureWatcherLogFile();
   broadcastEvent = typeof options.broadcast === "function" ? options.broadcast : null;
 
   const ignoredDirs = [
@@ -198,10 +163,9 @@ export async function startGlobalWatcher({ onEvent, ...options } = {}) {
       (err, events) => {
         if (err) return console.error("[WATCHER ERROR]", err.message);
 
-        events.forEach((event) => {
-          if (shouldIgnoreEventPath(event.path, { home, ignoredDirs })) return;
-
-          const entry = {
+        const entries = events
+          .filter(event => !shouldIgnoreEventPath(event.path, { home, ignoredDirs }))
+          .map(event => ({
             id: crypto.randomUUID(),
             entryType: "file",
             type: normalizeEvent(event.type),
@@ -209,18 +173,16 @@ export async function startGlobalWatcher({ onEvent, ...options } = {}) {
             name: path.basename(event.path),
             dir: path.dirname(event.path),
             timestamp_ms: Date.now(),
-          };
+          }));
 
+        for (const entry of entries) {
           try {
-            appendWatcherLog(entry);
             onEvent?.(entry);
-          } catch (err) {
-            console.error("[WATCHER DB ERROR]", err.message);
+          } catch (error) {
+            console.error("[WATCHER] Could not handle file event:", error.message);
           }
-          if (broadcastEvent) {
-            broadcastEvent("watch:event", entry);
-          }
-        });
+          broadcastEvent?.("watch:event", entry);
+        }
       },
       { ignore: ignoredDirs },
     );

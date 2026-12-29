@@ -1,18 +1,9 @@
-import Database from "better-sqlite3";
-import { DATABASE } from "../../lib/paths.js";
+import { activityDb as db } from "../../lib/activityDb.js";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { loadSQLiteVec } from "../../lib/sqlite/loadSQLiteVec.js";
 
-const dbDir = path.dirname(DATABASE);
-if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-}
-
-const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
 loadSQLiteVec(db);
 
 db.exec(`
@@ -128,7 +119,9 @@ CREATE TABLE IF NOT EXISTS fs_node_history (
     -- 'structural_change'   → structural fingerprint changed
     -- 'session_boundary'    → session closed while file had pending changes
 
-    captured_at         INTEGER DEFAULT (unixepoch('now') * 1000)
+    captured_at         INTEGER DEFAULT (unixepoch('now') * 1000),
+    event_type          TEXT,
+    processed_at        INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_fs_history_node    ON fs_node_history(node_id);
@@ -292,6 +285,40 @@ export const updateNode = (filePath) => {
     return nodeId;
 }
 
+// Watcher events start without a snapshot. A scan can attach one to the same row.
+const insertFileChange = db.prepare(`
+    INSERT INTO fs_node_history (id, node_id, event_type, captured_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO NOTHING
+`);
+const selectPendingFileChanges = db.prepare(`
+    SELECT h.id, h.event_type AS type, h.captured_at AS timestamp_ms, n.path
+    FROM fs_node_history h
+    JOIN fs_nodes n ON n.id = h.node_id
+    WHERE h.event_type IS NOT NULL AND h.processed_at IS NULL
+    ORDER BY h.captured_at, h.rowid
+`);
+const markFileChangeProcessed = db.prepare(`
+    UPDATE fs_node_history SET processed_at = ?
+    WHERE id = ? AND event_type IS NOT NULL AND processed_at IS NULL
+`);
+
+export const recordFileChange = db.transaction(event => {
+    const nodeId = findNodeByPath(event.path)?.id ??
+        (event.type === "DELETED" ? null : insertNode(event.path));
+    if (!nodeId) return false;
+    return insertFileChange.run(event.id, nodeId, event.type, event.timestamp_ms).changes > 0;
+});
+
+export function getPendingFileChanges() {
+    return selectPendingFileChanges.all();
+}
+
+export const completeFileChanges = db.transaction(eventIds => {
+    const processedAt = Date.now();
+    for (const id of eventIds) markFileChangeProcessed.run(processedAt, id);
+});
+
 export const softDeleteNode = (filePath) => {
     const nodeId = buildNodeId(filePath);
     db.prepare(`
@@ -310,7 +337,7 @@ export const findNodeByPath = (filePath) => {
 export const updateNodeStatus = (nodeId, status, failedReason = null) => {
     const update = db.prepare("UPDATE fs_nodes SET index_status = ?, indexed_at = ?, failed_reason = ? WHERE id = ?");
     update.run(status, Date.now(), failedReason, nodeId);
-}
+};
 
 export const saveFile = (file) => {
     const fileId = file.id || crypto.randomUUID();
@@ -410,6 +437,16 @@ export const snapshotIfSignificant = (nodeId, newEmbedding, newChunks, opts = {}
             (id, node_id, prev_summary, prev_embedding, structural_fingerprint,
              change_magnitude, session_uuid, change_trigger, captured_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            prev_summary = excluded.prev_summary,
+            prev_embedding = excluded.prev_embedding,
+            structural_fingerprint = excluded.structural_fingerprint,
+            change_magnitude = excluded.change_magnitude,
+            session_uuid = COALESCE(fs_node_history.session_uuid, excluded.session_uuid),
+            change_trigger = excluded.change_trigger
+        WHERE fs_node_history.node_id = excluded.node_id
+          AND fs_node_history.event_type IS NOT NULL
+          AND fs_node_history.change_trigger IS NULL
     `).run(
         opts.historyId || crypto.randomUUID(),
         nodeId,
@@ -457,7 +494,8 @@ export const getFile = (fileId) => {
 export const getLastHistory = (nodeId) => {
     const select = db.prepare(`
         SELECT * FROM fs_node_history
-        WHERE node_id = ?
+        WHERE node_id = ? AND change_trigger IS NOT NULL
+          AND (event_type IS NULL OR processed_at IS NOT NULL)
         ORDER BY captured_at DESC
         LIMIT 1
     `);

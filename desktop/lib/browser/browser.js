@@ -1,20 +1,6 @@
-import Database from "better-sqlite3";
-import { DATABASE } from "../paths.js";
-import path from "path";
-import fs from "fs";
+import { activityDb as db } from "../activityDb.js";
 import crypto from "crypto";
 
-// Ensure the db directory exists.
-const dbDir = path.dirname(DATABASE);
-if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-}
-
-// Initialize db connection
-const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
-
-// Initialize the table
 db.exec(`
     CREATE TABLE IF NOT EXISTS browser_events (
         id TEXT PRIMARY KEY,
@@ -165,9 +151,3 @@ export function lastBrowserEvent() {
 
     return rowToBrowserEvent(stmt.get());
 }
-
-// Ensure clean shutdown
-process.on("exit", () => db.close());
-process.on("SIGHUP", () => process.exit(128 + 1));
-process.on("SIGINT", () => process.exit(128 + 2));
-process.on("SIGTERM", () => process.exit(128 + 15));
