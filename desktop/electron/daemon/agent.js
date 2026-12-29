@@ -10,30 +10,28 @@ import { getLastProcessedTimestamp } from "../../lib/terminal/commandWatcher.js"
 import { startLogRotationService, stopLogRotationService } from "../../lib/terminal/logRotation.js";
 import { getLastSeenTimestamp, saveLastSeenTimestamp } from "../../lib/terminal/lastSeen.js";
 import { startGlobalWatcher, stopGlobalWatcher } from "../../lib/file_event/watcher.js";
-import {
-  replayMissedFileWatcherEvents,
-  startFileWatcherLogWatcher,
-  stopFileWatcherLogWatcher,
-} from "../../services/file_system/scanner.js";
+import { startFileEventQueue } from "../../services/file_system/scanner.js";
 import fs from "fs";
 import path from "path";
 import { PID_FILE, READY_FILE } from "../../lib/paths.js";
 import { SessionDetector } from "../../lib/memory/sessionDetechtor.js";
 import { startBrowserServer } from "../../lib/browser/server.js";
-import { listPendingSessionFiles, recoverMemorySessions } from "../../lib/memory/sessionRecovery.js";
+import { sealInterruptedSessions } from "../../lib/memory/sessionStore.js";
+import { startSessionSummaryWorker } from "../../lib/memory/postSession.js";
+import { withActivityTransaction } from "../../lib/activityDb.js";
 import { startAppTracker } from "../../lib/app-session/tracker.js";
 
 // ── track everything we start so shutdown can stop it cleanly ──
 const state = {
   commandWatcher: null,
   browserServer: null,
-  fileScannerLogWatcher: null,
+  appTracker: null,
+  fileEventQueue: null,
   isShuttingDown: false,
   sessionDetector: null,
   keepAliveInterval: null,
   started: false,
-  recoveryController: null,
-  recoveryRetry: null,
+  sessionSummaryWorker: null,
 };
 
 // ── write PID so main app and OS startup can find this process ──
@@ -63,9 +61,8 @@ function markReady() {
 async function shutdown(signal, { exitProcess = false } = {}) {
   if (state.isShuttingDown) return;
   state.isShuttingDown = true;
-  state.recoveryController?.abort();
-  clearTimeout(state.recoveryRetry);
-  state.recoveryRetry = null;
+  state.sessionSummaryWorker?.stop();
+  state.sessionSummaryWorker = null;
 
   console.log(`[BrainOS Agent] shutting down (${signal})`);
   if (state.keepAliveInterval) {
@@ -81,12 +78,20 @@ async function shutdown(signal, { exitProcess = false } = {}) {
     saveLastSeenTimestamp(getLastProcessedTimestamp()),
   ]);
 
-  await replayMissedFileWatcherEvents();
+  state.fileEventQueue?.stop();
+  state.fileEventQueue = null;
+  try {
+    state.sessionDetector?.flush();
+  } catch (error) {
+    console.error("[BrainOS Agent] timeline flush failed:", error.message);
+  }
 
-  await Promise.allSettled([
-    state.sessionDetector?.flush(),
-    stopFileWatcherLogWatcher(),
-  ]);
+  try {
+    state.appTracker?.stop();
+  } catch (error) {
+    console.error("[BrainOS Agent] app tracker stop failed:", error.message);
+  }
+  state.appTracker = null;
 
   clearPid();
   state.started = false;
@@ -113,19 +118,9 @@ export async function startAgent() {
 
   try {
 
-    // Capture candidates before any watcher can create a session for this run.
-    const pendingSessionFiles = listPendingSessionFiles();
-    const recoveryController = new AbortController();
-    state.recoveryController = recoveryController;
-
-    // Session Detector
-    const sessionDetector = new SessionDetector({
-      onSessionClose: (event) => {
-        if (event.type === "session") {
-          console.log(`[BrainOS Agent] session closed: ${event.session.id}`);
-        }
-      },
-    });
+    // Seal records from the previous run before enabling any event source.
+    sealInterruptedSessions();
+    const sessionDetector = new SessionDetector();
     state.sessionDetector = sessionDetector;
 
     // Terminal Watcher
@@ -146,21 +141,15 @@ export async function startAgent() {
     state.commandWatcher = commandWatcher;
     startLogRotationService();
 
-    // File scanner log watcher
-    await replayMissedFileWatcherEvents();
-    state.fileScannerLogWatcher = startFileWatcherLogWatcher();
+    // File scanner queue
+    state.fileEventQueue = startFileEventQueue();
 
     // File watcher
     await startGlobalWatcher({
       onEvent: (event) => {
-        sessionDetector.onEvent(event);
-      },
-    });
-
-    //Application Tracker
-    startAppTracker({
-      onEvent: (event) => {
-        sessionDetector.onEvent(event);
+        withActivityTransaction(() => {
+          if (state.fileEventQueue?.enqueue(event)) sessionDetector.onEvent(event);
+        });
       },
     });
 
@@ -173,10 +162,11 @@ export async function startAgent() {
 
     // signal to the OS and main app that we are fully ready
     markReady();
+    state.appTracker = startAppTracker({ onEvent: event => sessionDetector.onEvent(event) });
     state.started = true;
     console.log(`[BrainOS Agent] ready (pid ${process.pid})`);
 
-    void recoverStartupSessions(pendingSessionFiles, recoveryController.signal);
+    state.sessionSummaryWorker = startSessionSummaryWorker();
 
     // keep process alive — nothing else does this
     state.keepAliveInterval = setInterval(() => { }, 1 << 30);
@@ -184,34 +174,11 @@ export async function startAgent() {
     return { status: "started", pid: process.pid };
 
   } catch (err) {
+    state.fileEventQueue?.stop();
+    state.fileEventQueue = null;
     console.error("[BrainOS Agent] startup failed:", err);
     clearPid();
     throw err;
-  }
-}
-
-async function recoverStartupSessions(files, signal) {
-  if (!files.length) return;
-
-  const recover = async () => {
-    try {
-      const { recovered, posted, trashed } = await recoverMemorySessions(files, { signal });
-      if (recovered || posted || trashed) {
-        console.log(
-          `[BrainOS Agent] recovered memory sessions: closed=${recovered}, posted=${posted}, trashed=${trashed}`
-        );
-      }
-    } catch (error) {
-      console.error("[BrainOS Agent] memory recovery failed:", error.message);
-    }
-  };
-
-  await recover();
-  if (!signal.aborted) {
-    state.recoveryRetry = setTimeout(() => {
-      state.recoveryRetry = null;
-      void recover();
-    }, 2 * 60_000);
   }
 }
 

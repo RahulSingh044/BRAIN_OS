@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import readline from "readline";
 
+import { withActivityTransaction } from "../activityDb.js";
 import { EVENTS_LOG } from "../paths.js";
 import { insertTerminalEvent } from "./terminal.js";
 import { saveLastSeenTimestamp } from "./lastSeen.js";
@@ -72,11 +73,12 @@ function markProcessed(timestampMs) {
 
 function processTerminalEvent(event, source, onEvent) {
     try {
-        const inserted = insertTerminalEvent(event);
-        if (inserted.changes > 0) {
-            onEvent?.(event);
-            markProcessed(event.timestamp);
-        }
+        const inserted = withActivityTransaction(() => {
+            const saved = insertTerminalEvent(event);
+            if (saved.changes > 0) onEvent?.({ ...event, id: saved.id });
+            return saved;
+        });
+        if (inserted.changes > 0) markProcessed(event.timestamp);
     } catch (err) {
         console.error(`[BrainOS] ${source} callback threw:`, err.message);
     }

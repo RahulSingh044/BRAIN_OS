@@ -4,10 +4,10 @@ import { activeApps } from "./memory.store.js";
 let currentFocusedPid = null;
 let focusedStartedAt = null;
 
-export async function trackFocus({ onEvent = () => { } } = {}) {
+export async function trackFocus({ signal, onEvent = () => { } } = {}) {
     const win = await getActiveWindow();
 
-    if (!win) return;
+    if (signal?.aborted || !win) return;
 
     const app = activeApps.get(win.pid);
 
@@ -20,6 +20,7 @@ export async function trackFocus({ onEvent = () => { } } = {}) {
                 activeApps.get(currentFocusedPid);
 
             if (previous && focusedStartedAt) {
+                previous.state = "BACKGROUND";
                 previous.focusTime +=
                     Date.now() - focusedStartedAt;
             }

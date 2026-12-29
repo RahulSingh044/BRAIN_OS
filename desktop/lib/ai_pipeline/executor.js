@@ -375,6 +375,7 @@ function activitySearch(db, plan) {
             JOIN fs_nodes n ON n.id = h.node_id
             LEFT JOIN fs_metadata m ON m.node_id = n.id
             WHERE h.captured_at >= @from_ms AND h.captured_at <= @to_ms
+              AND (h.event_type IS NULL OR h.processed_at IS NOT NULL)
             ORDER BY h.captured_at DESC
             LIMIT 30
         `).all({ from_ms: time_range.from_ms, to_ms: time_range.to_ms });

@@ -1,11 +1,15 @@
 import { timelinePrompt } from "../ai/prompts/timeline.js";
-import path from "path";
-import fs from "fs";
-import { getFile, getLastHistory } from "../../services/file_system/file.js";
 import { backgroundEnabled, infer } from "../ai/index.js";
 import { embedSummary } from "../ai/summary.js";
-import { TRASH } from "../paths.js";
-import { updateSessionSummary, updateSessionChunk } from "./sessionStore.js";
+import path from "node:path";
+import {
+    getReadyChunks,
+    getReadySessions,
+    getChunkActivity,
+    getSessionChunks,
+    updateSessionChunk,
+    updateSessionSummary,
+} from "./sessionStore.js";
 
 async function summarizeActivity(kind, payload, fallback) {
     const local = { ...fallback, importance: 0.5, embedding: null };
@@ -27,183 +31,80 @@ async function summarizeActivity(kind, payload, fallback) {
     }
 }
 
-function readChunk(sessionOrPath, chunkIndex) {
-    if (typeof sessionOrPath !== "string") return { chunk: sessionOrPath, filePath: null };
-
-    const raw = fs.readFileSync(sessionOrPath, "utf8");
-    const payload = JSON.parse(raw);
-    const chunks = payload.session ? payload.session.chunks : payload.chunks;
-
-    return { chunk: chunks[chunkIndex], filePath: sessionOrPath };
+function summaryFields(result, dominantApp) {
+    return {
+        type: result.chunkType ?? "mixed",
+        dominantApp,
+        title: result.title,
+        summary: result.summary,
+        embedding: result.embedding ? new Float32Array(result.embedding) : null,
+        importance: result.importance,
+    };
 }
 
-function getSessionPayload(sessionFilePath) {
-    const raw = fs.readFileSync(sessionFilePath, "utf8");
-    const payload = JSON.parse(raw);
-    return payload.session ? payload.session : payload;
+async function summarizeChunk(chunk, isStopped) {
+    const { events, apps } = getChunkActivity(chunk.id);
+    const dominantApp = apps[0]?.app_name ?? chunk.dominant_app;
+    const filePath = events.find(event => event.path)?.path;
+    const dominantDir = events.find(event => event.cwd)?.cwd ?? (filePath ? path.dirname(filePath) : chunk.dominant_dir);
+    const result = await summarizeActivity("chunk", {
+        started_at: chunk.started_at,
+        ended_at: chunk.ended_at,
+        apps,
+        events,
+    }, {
+        title: dominantApp || "Desktop activity",
+        summary: `${events.length} recorded events${dominantApp ? " in " + dominantApp : ""}.`,
+    });
+    if (!isStopped()) updateSessionChunk(chunk.id, { ...summaryFields(result, dominantApp), dominantDir });
 }
 
-function markSessionFile(filePath, patch) {
-    if (!filePath || !fs.existsSync(filePath)) return;
-
-    const raw = fs.readFileSync(filePath, "utf8");
-    const payload = JSON.parse(raw);
-    fs.writeFileSync(filePath, JSON.stringify({ ...payload, ...patch }, null, 2), "utf8");
+async function summarizeSession(session, isStopped) {
+    const chunks = getSessionChunks(session.id);
+    const dominantApp = chunks.find(chunk => chunk.dominant_app)?.dominant_app ?? session.dominant_app;
+    const result = await summarizeActivity("session", chunks, {
+        title: session.title || dominantApp || "Desktop session",
+        summary: chunks.map(chunk => chunk.summary).join(" ").slice(0, 600) || "No recorded activity.",
+    });
+    if (!isStopped()) updateSessionSummary(session.id, summaryFields(result, dominantApp));
 }
 
-function writeChunkResultToFile(filePath, chunkIndex, result) {
-    if (!filePath || !fs.existsSync(filePath)) return;
+export function startSessionSummaryWorker() {
+    let stopped = false;
+    let running = false;
+    const isStopped = () => stopped;
 
-    const raw = fs.readFileSync(filePath, "utf8");
-    const payload = JSON.parse(raw);
-    const chunks = payload.session ? payload.session.chunks : payload.chunks;
-    if (!chunks || !chunks[chunkIndex]) return;
-
-    chunks[chunkIndex] = { ...chunks[chunkIndex], ...result };
-    payload.session = { ...(payload.session ?? payload), chunks };
-    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
-}
-
-function trashSessionFile(filePath, sessionId) {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-
-    fs.mkdirSync(TRASH, { recursive: true });
-    const trashPath = path.join(TRASH, `${sessionId || path.basename(filePath, ".json")}.json`);
-    fs.renameSync(filePath, trashPath);
-    return trashPath;
-}
-
-function processEvents(events) {
-    const processedEvents = [];
-    for (const event of events) {
-        if (event.entryType === "file") {
-            if (event.type === "CREATED") {
-                const metadata = getFile(event.id);
-                if (!metadata || !metadata.summary) continue;
-
-                event.fileSummary = metadata.summary;
-            } else if (event.type === "MODIFIED") {
-                const history = getLastHistory(event.id);
-                if (!history || !history.summary) continue;
-
-                const metadata = getFile(event.id);
-                if (!metadata || !metadata.summary) continue;
-
-                event.currentSummary = metadata.summary;
-                event.previousSummary = history.summary;
+    async function processReady(getReady, summarize) {
+        for (const record of getReady()) {
+            if (stopped) return;
+            try {
+                await summarize(record, isStopped);
+            } catch (error) {
+                console.warn("[Memory] Could not save activity summary:", error.message);
             }
         }
-        processedEvents.push(event);
     }
-    return processedEvents;
-}
 
-export async function chunkSession(sessionOrPath, chunkIndex) {
-    const { chunk, filePath } = readChunk(sessionOrPath, chunkIndex);
-    if (!chunk) return;
-    const sessionId = chunk.id;
-    const events = processEvents(chunk.events ?? []);
-
-    const apps = Array.isArray(chunk.apps) ? chunk.apps : Array.from(chunk.apps?.values() ?? []);
-    const dominantApp = apps
-        .filter(app => app.appName)
-        .sort((a, b) => (b.focusTime ?? 0) - (a.focusTime ?? 0))[0]?.appName ?? null;
-
-    markSessionFile(filePath, { status: "processing", processingStartedAt: Date.now() });
-
-    try {
-        const { title, chunkType, summary, importance, embedding } = await summarizeActivity("chunk", {
-            started_at: chunk.startedAt, ended_at: chunk.endedAt, dominantApp, events,
-        }, {
-            title: dominantApp || "Desktop activity", chunkType: "mixed",
-            summary: `${chunk.events?.length ?? 0} recorded events${dominantApp ? " in " + dominantApp : ""}.`,
-        });
-
-        let embeddingVec = null;
-        if (Array.isArray(embedding) && embedding.length > 0) {
-            embeddingVec = new Float32Array(embedding);
-        }
-
-        const importanceValue = typeof importance === "number" ? importance : parseFloat(importance) || 0.5;
-
-        updateSessionChunk(sessionId, {
-            chunkIndex,
-            startedAt: chunk.startedAt,
-            endedAt: chunk.endedAt,
-            type: chunkType ?? null,
-            dominantApp: dominantApp,
-            dominantDir: chunk.dominantDir ?? null,
-            title: title ?? null,
-            summary: summary ?? null,
-            importance: importanceValue,
-            embedding: embeddingVec
-        });
-
-        writeChunkResultToFile(filePath, chunkIndex, {
-            title: title ?? null,
-            chunkType: chunkType ?? null,
-            importance: importanceValue,
-            summary: summary ?? null,
-            embedding: Array.isArray(embedding) ? embedding : null,
-        });
-
-    } catch (error) {
-        markSessionFile(filePath, { status: "closed", processingError: error.message });
-        console.error("[Memory] Summary failed:", error);
-        throw error;
-    }
-}
-
-export const postSession = async (sessionFilePath) => {
-    const pending = getSessionPayload(sessionFilePath);
-    if (!pending.id) throw new Error("Session ID is missing.");
-
-    // Keep the file available for retry if a chunk cannot be saved.
-    for (const [index, chunk] of (pending.chunks ?? []).entries()) {
-        if (!chunk.summary && chunk.events?.length) {
-            await chunkSession(sessionFilePath, index);
+    async function poll() {
+        if (stopped || running) return;
+        running = true;
+        try {
+            await processReady(getReadyChunks, summarizeChunk);
+            if (!stopped) await processReady(getReadySessions, summarizeSession);
+        } catch (error) {
+            console.warn("[Memory] Could not read ready activity summaries:", error.message);
+        } finally {
+            running = false;
         }
     }
 
-    const sessionObj = getSessionPayload(sessionFilePath);
-    const chunksPayload = (sessionObj.chunks ?? []).filter(chunk => chunk.summary).map(chunk => ({
-        title: chunk.title || "Desktop activity",
-        chunkType: chunk.chunkType || "mixed",
-        importance: typeof chunk.importance === "number" ? chunk.importance : 0.5,
-        summary: chunk.summary,
-    }));
-
-    markSessionFile(sessionFilePath, { status: "processing", processingStartedAt: Date.now() });
-
-    try {
-        const { title, summary, importance, embedding } = await summarizeActivity("session", chunksPayload, {
-            title: sessionObj.title || sessionObj.dominantApp || "Desktop session",
-            summary: chunksPayload.map(c => c.summary).join(" ").slice(0, 600) || "No recorded activity.",
-        });
-
-        let embeddingVec = null;
-        if (Array.isArray(embedding) && embedding.length > 0) {
-            embeddingVec = new Float32Array(embedding);
-        }
-
-        updateSessionSummary(sessionObj.id, {
-            startedAt: sessionObj.startedAt,
-            endedAt: sessionObj.endedAt,
-            sessionType: sessionObj.sessionType || null,
-            dominantApp: sessionObj.dominantApp || null,
-            dominantDir: sessionObj.dominantDir || null,
-            title: title || sessionObj.title || null,
-            summary: summary ?? null,
-            embedding: embeddingVec,
-            importance: typeof importance === "number" ? importance : 0.5
-        });
-
-        markSessionFile(sessionFilePath, { status: "closed", summary: summary ?? null });
-
-        trashSessionFile(sessionFilePath);
-    } catch (error) {
-        markSessionFile(sessionFilePath, { status: "closed", processingError: error.message });
-        console.error("[Memory] Session summary failed:", error);
-        throw error;
-    }
+    const timer = setInterval(poll, 2_000);
+    timer.unref();
+    void poll();
+    return {
+        stop() {
+            stopped = true;
+            clearInterval(timer);
+        },
+    };
 }
