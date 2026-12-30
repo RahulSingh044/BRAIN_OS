@@ -1,7 +1,5 @@
 import { localTitle } from "./title.js";
-import Database from "better-sqlite3";
-import path from "path";
-import fs from "fs";
+import { openEncryptedDatabase } from "../sqlite/encryptedDatabase.js";
 import crypto from "crypto";
 import Store from "electron-store";
 import { RAG_DB } from "../paths.js";
@@ -14,13 +12,8 @@ export const localProfileId = initializeLocalProfile(new Store());
 const CONFIDENCE_THRESHOLD = 0.75; // min cosine score for a memory to be recalled
 const CONFLICT_THRESHOLD = 0.85;   // >= this similarity => update existing instead of inserting
 
-const dbDir = path.dirname(RAG_DB);
-if (!fs.existsSync(dbDir)) {
-  fs.mkdirSync(dbDir, { recursive: true });
-}
 
-export const db = new Database(RAG_DB);
-db.pragma("journal_mode = WAL");
+export const db = openEncryptedDatabase(RAG_DB);
 
 // sqlite-vec powers local cosine search for memory retrieval/dedup.
 // Fall back to in-JS cosine if the extension can't load.

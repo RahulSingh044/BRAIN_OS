@@ -1,8 +1,6 @@
 import { answerPrompt } from "../ai/prompts/chat.js";
 import { embedOptional, getProviderService } from "../ai/index.js";
-import Database from "better-sqlite3";
-import path from "path";
-import fs from "fs";
+import { openEncryptedDatabase } from "../sqlite/encryptedDatabase.js";
 import { DATABASE } from "../paths.js";
 import { syncMemory, reportFailure } from "../memory/chat.js";
 import { loadSQLiteVec } from "../sqlite/loadSQLiteVec.js";
@@ -74,10 +72,7 @@ const ANSWER_TOP_BROWSER = 8;      // Max browser events sent
 // ---------------------------------------------------------------------------
 
 function openDb() {
-    const dbDir = path.dirname(DATABASE);
-    if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
-    const db = new Database(DATABASE);
-    db.pragma("journal_mode = WAL");
+    const db = openEncryptedDatabase(DATABASE);
     db.pragma("synchronous = NORMAL");
     try {
         loadSQLiteVec(db);

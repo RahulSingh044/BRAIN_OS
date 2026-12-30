@@ -1,5 +1,7 @@
-import { registerProviderIPC } from "../ipc/providers.js";
-import { app, ipcMain, Menu, Tray, nativeImage } from "electron";
+import { app, dialog, ipcMain, Menu, Tray, nativeImage, safeStorage } from "electron";
+import fs from "node:fs";
+import { BRAINOS_DIR } from "../../lib/paths.js";
+import { initializeDatabaseEncryption } from "../../lib/sqlite/encryptedDatabase.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -9,25 +11,17 @@ import {
   showMainWindow,
   allowAppQuit,
 } from "./window.js";
-import { registerSemanticIPC } from "../ipc/semantic.ipc.js";
-import { registerFileIPC } from "../ipc/file.ipc.js";
 import { registerAgentIPC } from "../ipc/agent.js";
 import { registerSpotlightIPC } from "../ipc/spotlight.ipc.js";
 import { registerStartup } from "./startup.js";
 import { installHook } from "../../lib/terminal/installShellHook.js";
-import { syncFileSystem } from "../../lib/file_event/fs_node.js";
-import { registerSessionIPC } from "../ipc/sessions.js";
-import { registerChatsIPC } from "../ipc/chats.js";
 import {
   registerSpotlightShortcut,
   unregisterShortcuts,
 } from "../shortcut/spotlight.shortcut.js";
-import { startAgent, stopAgent } from "../daemon/agent.js";
 import { startNextServer, stopNextServer } from "./start-production.js";
-import { runtimePort } from "../runtime.js";
 
 // Spotlight
-import { getInstalledApps } from "../../services/spotlight/app-indexer.js";
 import { setApps } from "../../lib/spotlight/app.cache.js";
 import { initializeSearch } from "../../lib/spotlight/fuse.js";
 import { resolveLinuxIcon } from "../../lib/spotlight/spotlight-icon-resolver.js";
@@ -49,16 +43,14 @@ process.on("uncaughtException", (err) => {
   console.error("Uncaught Exception:", err);
 });
 
-// ── Prevent multiple instances from running simultaneously ──
-// Without this, every re-launch (OS startup, crash, tray click, startup
-// registration) would spawn a new Electron process — leading to 80+
-// concurrent BrainOS processes accumulating in Task Manager.
+fs.mkdirSync(BRAINOS_DIR, { recursive: true });
+app.setPath("userData", BRAINOS_DIR);
 const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
-  // Another instance is already running — quit immediately.
-  app.quit();
-}
+if (!gotTheLock) app.quit();
 
+let stopAgent;
+let startupComplete = false;
+let showOnStartup = false;
 let tray;
 let canQuit = false;
 let isStoppingAgent = false;
@@ -69,9 +61,12 @@ let isStoppingAgent = false;
 // Electron's XWayland fallback handles global shortcuts reliably instead.
 
 // When a second launch attempt arrives, bring the existing window to focus.
-app.on("second-instance", () => {
-  showMainWindow();
-});
+function showWhenReady() {
+  if (startupComplete) showMainWindow();
+  else showOnStartup = true;
+}
+
+app.on("second-instance", showWhenReady);
 
 function quitApp() {
   allowAppQuit();
@@ -127,7 +122,30 @@ function withTimeout(promise, ms) {
 
 app.commandLine.appendSwitch("ozone-platform", "x11");
 
-app.whenReady().then(async () => {
+if (gotTheLock) app.whenReady().then(async () => {
+  // These modules open SQLite during import. Unseal the key first.
+  initializeDatabaseEncryption(safeStorage);
+  const [
+    { registerProviderIPC },
+    { registerSemanticIPC },
+    { registerFileIPC },
+    { syncFileSystem },
+    { registerSessionIPC },
+    { registerChatsIPC },
+    agent,
+    { getInstalledApps },
+  ] = await Promise.all([
+    import("../ipc/providers.js"),
+    import("../ipc/semantic.ipc.js"),
+    import("../ipc/file.ipc.js"),
+    import("../../lib/file_event/fs_node.js"),
+    import("../ipc/sessions.js"),
+    import("../ipc/chats.js"),
+    import("../daemon/agent.js"),
+    import("../../services/spotlight/app-indexer.js"),
+  ]);
+  stopAgent = agent.stopAgent;
+
   try {
     const isBackgroundStartup = process.argv.includes("--background-startup");
 
@@ -156,7 +174,7 @@ app.whenReady().then(async () => {
     // 3. One-time agent health check — launch or fix if broken
     // No need to spawn a separate node process now; the agent runs inside Electron.
     try {
-      const agentStatus = await startAgent();
+      const agentStatus = await agent.startAgent();
       console.log("[BrainOS] agent status:", agentStatus);
     } catch (err) {
       console.warn("[BrainOS] agent failed to start:", err.message);
@@ -170,7 +188,7 @@ app.whenReady().then(async () => {
         try {
           const res = await fetch(`http://127.0.0.1:${port}`);
           if (res.ok) break;
-        } catch (err) {
+        } catch {
           // ignore and retry
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
@@ -193,18 +211,20 @@ app.whenReady().then(async () => {
     setApps(apps);
 
     // 6. Create main window
-    if (!isBackgroundStartup) {
+    startupComplete = true;
+    if (!isBackgroundStartup || showOnStartup) {
       createWindow();
     }
   } catch (err) {
     console.warn("[BrainOS] App ready failed:", err.message);
   }
+}).catch(error => {
+  dialog.showErrorBox("BrainOS could not start", error.message);
+  app.exit(1);
 });
 
 // On macOS, clicking the dock icon re-creates or shows the main window.
-app.on("activate", () => {
-  showMainWindow();
-});
+app.on("activate", showWhenReady);
 
 app.on("window-all-closed", (e) => {
   // Keep the main process alive so global Spotlight remains available.
@@ -212,14 +232,14 @@ app.on("window-all-closed", (e) => {
 });
 
 app.on("before-quit", (event) => {
-  if (canQuit || isStoppingAgent) return;
+  if (!gotTheLock || canQuit || isStoppingAgent) return;
 
   event.preventDefault();
   isStoppingAgent = true;
   allowAppQuit();
   unregisterShortcuts();
 
-  withTimeout(stopAgent("app-quit"), 5000)
+  withTimeout(Promise.resolve(stopAgent?.("app-quit")), 5000)
     .catch((err) => {
       console.warn("[BrainOS] agent stop failed:", err.message);
     })
