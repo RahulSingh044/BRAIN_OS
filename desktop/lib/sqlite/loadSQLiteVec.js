@@ -1,25 +1,19 @@
-import * as sqliteVec from "sqlite-vec";
-import { app } from "electron";
-import path from "path";
+import { getLoadablePath } from "sqlite-vec";
+import path from "node:path";
 
 export function loadSQLiteVec(db) {
     try {
-        if (app?.isPackaged) {
-            const extensionPath = path.join(
-                process.resourcesPath,
-                "app.asar.unpacked",
-                "node_modules",
-                "sqlite-vec-windows-x64",
-                "vec0.dll"
-            );
-
-            console.log("[sqlite-vec] Loading:", extensionPath);
-
-            db.loadExtension(extensionPath);
-            return true;
+        let extensionPath = getLoadablePath();
+        if (process.resourcesPath) {
+            const archive = path.join(process.resourcesPath, "app.asar") + path.sep;
+            if (extensionPath.startsWith(archive)) {
+                // SQLite loads native libraries from the filesystem, outside ASAR.
+                extensionPath = path.join(
+                    process.resourcesPath, "app.asar.unpacked", extensionPath.slice(archive.length)
+                );
+            }
         }
-
-        sqliteVec.load(db);
+        db.loadExtension(extensionPath);
         return true;
     } catch (err) {
         console.error("[sqlite-vec] Failed:", err);
