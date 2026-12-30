@@ -1,14 +1,15 @@
 // Electron main process only. Settings and prompt calls share one credential store.
 import { safeStorage, shell } from "electron";
-import Store from "electron-store";
+import { activityDb } from "../activityDb.js";
 import { createConnections } from "./connections.js";
+import { createProviderStore } from "./providerStore.js";
 
 export { InferenceError } from "./inference.js";
 export { ConnectionError } from "./connections.js";
 
 let service;
 export function getProviderService() {
-  service ??= createConnections(new Store({ name: "ai-providers" }), safeStorage,
+  service ??= createConnections(createProviderStore(activityDb), safeStorage,
     url => shell.openExternal(url));
   return service;
 }
