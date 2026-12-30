@@ -40,7 +40,7 @@
     "asar": true,
     "asarUnpack": [
       ".next/**/*",
-      "node_modules/better-sqlite3/**/*",
+      "node_modules/better-sqlite3-multiple-ciphers/**/*",
       "node_modules/keytar/**/*",
       "node_modules/sqlite-vec/**/*",
       "node_modules/sqlite-vec-windows-x64/**/*",
@@ -63,7 +63,7 @@
     "@radix-ui/react-slot": "^1.2.4",
     "@tanstack/react-query": "^5.100.9",
     "active-win": "^8.2.1",
-    "better-sqlite3": "^12.9.0",
+    "better-sqlite3-multiple-ciphers": "12.11.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "electron-store": "^11.0.2",

@@ -17,7 +17,7 @@ const FALLBACK_SCORE_THRESHOLD = 0.35;
  * Returns hydrated candidates ready for the answer generator.
  *
  * @param {import('./planner.js').RetrievalPlan} plan
- * @param {import('better-sqlite3').Database} db
+ * @param {import('better-sqlite3-multiple-ciphers').Database} db
  * @param {number[]} [vector] Shared vector for the planned search.
  * @returns {Promise<ExecutorResult>}
  */

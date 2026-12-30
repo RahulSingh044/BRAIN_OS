@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { openEncryptedDatabase } from "../sqlite/encryptedDatabase.js";
 import { DATABASE } from "../paths.js";
 import path from "path";
 import fs from "fs";
@@ -10,8 +10,7 @@ if (!fs.existsSync(dbDir)) {
     fs.mkdirSync(dbDir, { recursive: true });
 }
 
-const db = new Database(DATABASE);
-db.pragma("journal_mode = WAL");
+const db = openEncryptedDatabase(DATABASE);
 db.pragma("foreign_keys = ON");
 loadSQLiteVec(db);
 
