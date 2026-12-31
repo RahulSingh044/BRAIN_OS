@@ -70,7 +70,7 @@ export default function TimelinePage() {
 
     return (
         <div className="flex-1 flex flex-col overflow-y-scroll bg-[#0a0c10] text-zinc-400 p-10 font-sans selection:bg-cyan-500/30">
-            <div className="max-w-6xl mx-auto space-y-16 mb-20">
+            <div className="w-full max-w-6xl mx-auto space-y-16 mb-20">
                 {timelineGroups.length === 0 && (
                     <div className="rounded-[24px] border border-white/5 bg-[#0a0a0a]/40 p-7 text-sm text-zinc-500">
                         No memory sessions yet.
@@ -129,8 +129,10 @@ export default function TimelinePage() {
                                             )}
                                         </div>
 
-                                        <p className="text-[14px] leading-relaxed text-zinc-400 font-light max-w-3xl">
-                                            {item.description}
+                                        <p className="text-[14px] leading-relaxed text-zinc-300 font-light max-w-3xl">
+                                            {item.isActive && item.description === "No summary available yet."
+                                                ? "BrainOS is collecting activity. A summary will appear when this session ends."
+                                                : item.description}
                                         </p>
 
                                         {/* Optional Previews Rendering */}

@@ -17,7 +17,13 @@
     "postinstall": "electron-builder install-app-deps",
     "build:next": "next build && node scripts/copy-standalone.js",
     "build": "npm run build:next",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "dist:portable": "npm run build && electron-builder --win portable",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:mac:arm64": "npm run build && electron-builder --mac --arm64",
+    "dist:mac:x64": "npm run build && electron-builder --mac --x64",
+    "dist:mac:universal": "npm run build && electron-builder --mac --universal"
   },
   "build": {
     "appId": "com.brainos.desktop",
@@ -53,6 +59,26 @@
       "target": "AppImage",
       "category": "Utility",
       "icon": "public/icons/png/256x256.png"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "public/icons/mac/icon.icns",
+      "artifactName": "BrainOS-${version}-${arch}.${ext}",
+      "minimumSystemVersion": "12.0"
     }
   },
   "dependencies": {
