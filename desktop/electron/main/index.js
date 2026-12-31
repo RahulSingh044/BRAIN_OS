@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain, Menu, Tray, nativeImage, safeStorage, shell, systemPreferences } from "electron";
+import { app, dialog, ipcMain, Menu, MenuItem, Tray, nativeImage, safeStorage } from "electron";
 import fs from "node:fs";
 import { BRAINOS_DIR } from "../../lib/paths.js";
 import { initializeDatabaseEncryption } from "../../lib/sqlite/encryptedDatabase.js";
@@ -14,6 +14,13 @@ import {
 import { registerAgentIPC } from "../ipc/agent.js";
 import { registerSpotlightIPC } from "../ipc/spotlight.ipc.js";
 import { registerStartup } from "./startup.js";
+import {
+  canTrackAppWindows,
+  confirmSetup,
+  prepareUninstall,
+  requestScreenRecordingPermission,
+  usesAppSetup,
+} from "./setup.js";
 import { installHook } from "../../lib/terminal/installShellHook.js";
 import {
   registerSpotlightShortcut,
@@ -54,6 +61,7 @@ let showOnStartup = false;
 let tray;
 let canQuit = false;
 let isStoppingAgent = false;
+let uninstallInProgress = false;
 
 // NOTE: Do NOT enable GlobalShortcutsPortal on Wayland — it routes shortcut
 // registration through the XDG portal which silently fails in most GNOME setups,
@@ -73,27 +81,16 @@ function quitApp() {
   app.quit();
 }
 
-async function requestScreenRecordingPermission(forcePrompt = false) {
-  if (process.platform !== "darwin") return true;
-
-  const status = systemPreferences.getMediaAccessStatus("screen");
-  if (status === "granted" && !forcePrompt) return true;
-
-  const { response } = await dialog.showMessageBox({
-    type: "info",
-    title: "Screen Recording Access",
-    message: "BrainOS needs Screen Recording access to identify the apps and windows you use.",
-    detail: "macOS requires you to enable this in System Settings. BrainOS cannot grant this permission automatically. After enabling BrainOS under Privacy & Security > Screen Recording, quit and reopen the app.",
-    buttons: ["Open System Settings", "Continue without access"],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
-  });
-
-  if (response !== 0) return false;
-
-  await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
-  return false;
+async function uninstallApp() {
+  if (!startupComplete || uninstallInProgress) return;
+  uninstallInProgress = true;
+  try {
+    if (await prepareUninstall()) quitApp();
+  } catch (error) {
+    dialog.showErrorBox("BrainOS could not finish cleanup", error.message);
+  } finally {
+    uninstallInProgress = false;
+  }
 }
 
 function createTray() {
@@ -118,6 +115,7 @@ function createTray() {
         click: () => toggleSpotlightWindow(),
       },
       { type: "separator" },
+      ...(usesAppSetup() ? [{ label: "Uninstall BrainOS…", click: uninstallApp }] : []),
       {
         label: "Quit Brain OS",
         click: () => quitApp(),
@@ -127,6 +125,24 @@ function createTray() {
   tray.on("click", () => showMainWindow());
 
   return tray;
+}
+
+function addSetupMenu() {
+  const items = [];
+  if (process.platform === "darwin") {
+    items.push({ label: "Screen Recording Settings…", click: requestScreenRecordingPermission });
+  }
+  if (usesAppSetup()) items.push({ label: "Uninstall BrainOS…", click: uninstallApp });
+  if (!items.length) return;
+
+  const menu = Menu.getApplicationMenu() ?? new Menu();
+  const macAppMenu = process.platform === "darwin" && menu.items[0]?.submenu;
+  if (macAppMenu) {
+    items.forEach((item, index) => macAppMenu.insert(index, new MenuItem(item)));
+  } else {
+    menu.append(new MenuItem({ label: "BrainOS", submenu: items }));
+  }
+  Menu.setApplicationMenu(menu);
 }
 
 function registerAppIPC() {
@@ -146,6 +162,12 @@ function withTimeout(promise, ms) {
 app.commandLine.appendSwitch("ozone-platform", "x11");
 
 if (gotTheLock) app.whenReady().then(async () => {
+  const isBackgroundStartup = process.argv.includes("--background-startup")
+    || (app.isPackaged && process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin);
+  if (!(await confirmSetup({ isBackgroundStartup }))) {
+    quitApp();
+    return;
+  }
   // These modules open SQLite during import. Unseal the key first.
   initializeDatabaseEncryption(safeStorage);
   const [
@@ -170,8 +192,6 @@ if (gotTheLock) app.whenReady().then(async () => {
   stopAgent = agent.stopAgent;
 
   try {
-    const isBackgroundStartup = process.argv.includes("--background-startup");
-
     // Register IPC before any window can receive user input.
     registerIconProtocol();
     registerAppIPC();
@@ -190,6 +210,7 @@ if (gotTheLock) app.whenReady().then(async () => {
     await syncFileSystem();
 
     createTray();
+    addSetupMenu();
 
     // 2. Register startup with OS (idempotent — safe every run)
     registerStartup();
@@ -197,15 +218,7 @@ if (gotTheLock) app.whenReady().then(async () => {
     // 3. One-time agent health check — launch or fix if broken
     // No need to spawn a separate node process now; the agent runs inside Electron.
     try {
-      const trackAppWindows = await requestScreenRecordingPermission();
-      const agentStatus = await agent.startAgent({
-        trackAppWindows,
-        onScreenRecordingDenied: () => {
-          void requestScreenRecordingPermission(true).catch((error) => {
-            console.warn("[BrainOS] Could not open Screen Recording settings:", error.message);
-          });
-        },
-      });
+      const agentStatus = await agent.startAgent({ trackAppWindows: canTrackAppWindows() });
       console.log("[BrainOS] agent status:", agentStatus);
     } catch (err) {
       console.warn("[BrainOS] agent failed to start:", err.message);

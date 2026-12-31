@@ -101,7 +101,7 @@ async function shutdown(signal, { exitProcess = false } = {}) {
   }
 }
 
-export async function startAgent({ trackAppWindows = true, onScreenRecordingDenied = () => {} } = {}) {
+export async function startAgent({ trackAppWindows = true } = {}) {
   if (state.started) {
     return { status: "running", pid: process.pid };
   }
@@ -163,10 +163,7 @@ export async function startAgent({ trackAppWindows = true, onScreenRecordingDeni
     // signal to the OS and main app that we are fully ready
     markReady();
     if (trackAppWindows) {
-      state.appTracker = startAppTracker({
-        onEvent: event => sessionDetector.onEvent(event),
-        onScreenRecordingDenied,
-      });
+      state.appTracker = startAppTracker({ onEvent: event => sessionDetector.onEvent(event) });
     } else {
       console.warn("[BrainOS Agent] app and window tracking is disabled until Screen Recording access is granted.");
     }

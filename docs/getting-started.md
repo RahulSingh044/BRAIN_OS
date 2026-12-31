@@ -10,10 +10,23 @@ You can try BrainOS without a BrainOS account or an API key. For a first search,
 
 Use the desktop release file for your operating system.
 
-- **Windows** — Run the BrainOS installer and follow the prompts. Open **BrainOS** from the Start menu.
-- **Linux** — Save the BrainOS AppImage somewhere you plan to keep it. In your file manager, open its properties, allow execution under permissions, then open the AppImage.
+- **Windows** — Open the BrainOS installer, choose whether to create a desktop shortcut, and select **Install**. Open **BrainOS** from the Start menu.
+- **macOS** — Open the BrainOS disk image and drag BrainOS into **Applications**. Open BrainOS and select **Set up BrainOS** when you are ready to enable monitoring.
+- **Linux** — Save the BrainOS AppImage somewhere you plan to keep it. In your file manager, open its properties, allow execution under permissions, then open the AppImage. Select **Set up BrainOS** when you are ready to enable monitoring.
 
 If BrainOS is already running in the background, open its system tray menu and choose **Open Brain OS**.
+
+On macOS, choose **Open System Settings** during setup if you want BrainOS to record which apps and window titles you use. Enable BrainOS under **Privacy & Security** in the Screen Recording settings, then quit and reopen the app. You can also choose **Continue without access** and enable it later from **BrainOS → Screen Recording Settings…**. Other monitoring continues while app and window tracking is paused.
+
+## Uninstall BrainOS
+
+- **Windows** — In **Settings → Apps → Installed apps**, find BrainOS and select **Uninstall**. The wizard keeps your local data by default. Check **Permanently delete my local BrainOS data** to erase it.
+- **macOS** — Choose **Uninstall BrainOS…** in the app or tray menu, decide whether to keep your local data, then confirm. After BrainOS quits, move it from **Applications** to the Trash.
+- **Linux** — Choose **Uninstall BrainOS…** in the app or tray menu, decide whether to keep your local data, then confirm. After BrainOS quits, delete the AppImage.
+
+Uninstall removes BrainOS terminal hooks and its login startup entry. Restart terminals that were already open. Deleting BrainOS data erases local history, settings, and saved provider credentials. Files you imported remain in their original locations. If you configured a custom BrainOS data folder, delete its contents manually after quitting.
+
+If you installed the BrainOS browser extension, remove it separately from your browser’s extensions page.
 
 ## Choose how to start
 

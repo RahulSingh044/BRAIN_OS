@@ -1,9 +1,19 @@
 import path from "path";
 import os from "os";
 import fs from "fs";
-import { EVENTS_LOG } from "../paths.js";
+import { BRAINOS_DIR, EVENTS_LOG } from "../paths.js";
 
 export const MARKER = "BrainOS command capture";
+export const END_MARKER = `# End ${MARKER}`;
+export const HOOK_ENABLED_FILE = path.join(BRAINOS_DIR, ".terminal-hook-enabled");
+
+function quoteShellPath(filePath) {
+    return "'" + filePath.replaceAll("'", "'\\''") + "'";
+}
+
+function quotePowerShellPath(filePath) {
+    return "'" + filePath.replaceAll("'", "''") + "'";
+}
 
 /**
  * On Windows, Documents can be redirected by OneDrive/Group Policy.
@@ -26,6 +36,7 @@ async function getWindowsDocumentsPath() {
 
 export const ShellHooks = {
     bash: {
+        legacyEnd: /^if \[\[ "\$PROMPT_COMMAND" != \*"__brainos_capture"\* \]\]; then\r?\n[^\r\n]*\r?\nfi\r?$/m.source,
         getProfiles: () => [
             path.join(os.homedir(), ".bashrc"),
             path.join(os.homedir(), ".bash_profile")
@@ -34,6 +45,7 @@ export const ShellHooks = {
 # ${MARKER} — do not remove
 __brainos_capture() {
     local __exit=$?
+    [[ -f ${quoteShellPath(HOOK_ENABLED_FILE)} ]] || return "$__exit"
     local __cmd
     __cmd=$(HISTTIMEFORMAT='' builtin history 1 2>/dev/null | sed -E 's/^[[:space:]]*[0-9]+[[:space:]]*//')
     local __ts
@@ -47,6 +59,7 @@ fi
 `
     },
     zsh: {
+        legacyEnd: /^add-zsh-hook precmd __brainos_capture\r?$/m.source,
         getProfiles: () => [
             path.join(process.env.ZDOTDIR || os.homedir(), ".zshrc")
         ],
@@ -54,6 +67,7 @@ fi
 # ${MARKER} — do not remove
 __brainos_capture() {
     local __exit=$?
+    [[ -f ${quoteShellPath(HOOK_ENABLED_FILE)} ]] || return "$__exit"
     local __cmd
     __cmd=$(fc -ln -1 2>/dev/null | sed -E 's/^[[:space:]]+//')
     local __ts
@@ -65,19 +79,22 @@ add-zsh-hook precmd __brainos_capture
 `
     },
     fish: {
+        legacyEnd: /^end\r?$/m.source,
         getProfiles: () => [
             path.join(os.homedir(), ".config", "fish", "functions", "__brainos_capture.fish")
         ],
         snippet: () => `
 # ${MARKER} — do not remove
 function __brainos_capture --on-event fish_postexec
-    set __ts (date +%s%3N 2>/dev/null; or echo 0)
     set __exit $status
+    test -f ${quoteShellPath(HOOK_ENABLED_FILE)}; or return
+    set __ts (date +%s%3N 2>/dev/null; or echo 0)
     printf '%s|%s|%s|%s\\n' "$__ts" "$__exit" "$PWD" "$argv[1]" >> "${EVENTS_LOG}" 2>/dev/null
 end
 `
     },
     powershell: {
+        legacyEnd: /^function prompt \{\r?\n[ \t]+__BrainOS-Capture\r?\n(?:(?!^# BrainOS command capture)[\s\S])*?^\}\r?$/m.source,
         getProfiles: async () => {
             const docsDir = await getWindowsDocumentsPath();
             return [
@@ -101,6 +118,7 @@ function __BrainOS-RememberCommand {
 function __BrainOS-Capture {
     $__ts  = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $__exit = if ($null -ne $global:LASTEXITCODE) { $global:LASTEXITCODE } elseif ($?) { 0 } else { 1 }
+    if (!(Test-Path -LiteralPath ${quotePowerShellPath(HOOK_ENABLED_FILE)})) { return }
     $__cwd  = (Get-Location).ProviderPath
 
     $__cmd = $script:__BrainOS_pendingCommand

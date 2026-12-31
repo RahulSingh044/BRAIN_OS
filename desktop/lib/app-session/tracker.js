@@ -1,27 +1,29 @@
 import { closeTrackedApps, trackProcess } from "./process-tracker.js";
 import { trackFocus } from "./session-manager.js";
 
-export function startAppTracker({ onEvent, onScreenRecordingDenied = () => {} }) {
+export function startAppTracker({ onEvent }) {
     console.log("[App-Session] Starting app tracker");
 
     const controller = new AbortController();
     const options = { onEvent, signal: controller.signal };
-    let stopped = false;
     let processTimer;
     let focusTimer;
     const stopPolling = () => {
-        if (stopped) return;
-        stopped = true;
         controller.abort();
         clearInterval(processTimer);
         clearInterval(focusTimer);
     };
     const handlePermissionDenied = (error) => {
-        const output = `${error?.message ?? ""}\n${error?.stdout ?? ""}`;
-        if (!/screen recording permission/i.test(output)) return false;
+        const output = `${error?.message ?? ""}\n${error?.stdout ?? ""}\n${error?.stderr ?? ""}`;
+        if (process.platform !== "darwin" || !/screen recording permission/i.test(output)) return false;
+        if (controller.signal.aborted) return true;
         stopPolling();
         console.warn("[App-Session] App and window tracking paused: Screen Recording access is required.");
-        onScreenRecordingDenied(error);
+        try {
+            closeTrackedApps(Date.now());
+        } catch (closeError) {
+            console.error("[App-Session] Could not close tracked apps:", closeError);
+        }
         return true;
     };
 
