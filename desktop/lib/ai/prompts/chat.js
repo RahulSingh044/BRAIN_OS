@@ -7,7 +7,7 @@ keywords (array of useful terms), semantic_query (string), confidence_hint (high
 filters (extension including dot, dir, session_type, app, include_deleted boolean, use null for unspecified filters),
 time_range (null unless requested, otherwise {from_ms,to_ms,label} using Unix milliseconds).
 Local time: ${new Date().toString()}. Current Unix milliseconds: ${Date.now()}.
-${firstTurn ? "Include chat_title, a short descriptive title in the user's language, up to 60 characters." : ""}`,
+${firstTurn ? "Include chat_title, a short descriptive title in the same language as the user's first message, up to 60 characters. Determine the language from that message alone. Do not infer Hindi from names or unrelated context; if the message is English, the title must be English." : ""}`,
         prompt: normalized, format: "json", temperature: 0.1, maxTokens: 1024,
     };
 }

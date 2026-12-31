@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain, Menu, Tray, nativeImage, safeStorage } from "electron";
+import { app, dialog, ipcMain, Menu, Tray, nativeImage, safeStorage, shell, systemPreferences } from "electron";
 import fs from "node:fs";
 import { BRAINOS_DIR } from "../../lib/paths.js";
 import { initializeDatabaseEncryption } from "../../lib/sqlite/encryptedDatabase.js";
@@ -71,6 +71,29 @@ app.on("second-instance", showWhenReady);
 function quitApp() {
   allowAppQuit();
   app.quit();
+}
+
+async function requestScreenRecordingPermission(forcePrompt = false) {
+  if (process.platform !== "darwin") return true;
+
+  const status = systemPreferences.getMediaAccessStatus("screen");
+  if (status === "granted" && !forcePrompt) return true;
+
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    title: "Screen Recording Access",
+    message: "BrainOS needs Screen Recording access to identify the apps and windows you use.",
+    detail: "macOS requires you to enable this in System Settings. BrainOS cannot grant this permission automatically. After enabling BrainOS under Privacy & Security > Screen Recording, quit and reopen the app.",
+    buttons: ["Open System Settings", "Continue without access"],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+
+  if (response !== 0) return false;
+
+  await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+  return false;
 }
 
 function createTray() {
@@ -174,7 +197,15 @@ if (gotTheLock) app.whenReady().then(async () => {
     // 3. One-time agent health check — launch or fix if broken
     // No need to spawn a separate node process now; the agent runs inside Electron.
     try {
-      const agentStatus = await agent.startAgent();
+      const trackAppWindows = await requestScreenRecordingPermission();
+      const agentStatus = await agent.startAgent({
+        trackAppWindows,
+        onScreenRecordingDenied: () => {
+          void requestScreenRecordingPermission(true).catch((error) => {
+            console.warn("[BrainOS] Could not open Screen Recording settings:", error.message);
+          });
+        },
+      });
       console.log("[BrainOS] agent status:", agentStatus);
     } catch (err) {
       console.warn("[BrainOS] agent failed to start:", err.message);

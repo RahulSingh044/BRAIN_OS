@@ -7,8 +7,14 @@ export async function planQuery(query, chat, firstTurn = false) {
     try {
         const { json } = await chat(planPrompt(normalized, firstTurn));
         const plan = validatePlan(json, normalized);
-        if (firstTurn && typeof json.chat_title === "string" && json.chat_title.trim() && json.chat_title.length <= 60)
-            plan.chatTitle = json.chat_title.trim();
+        if (firstTurn && typeof json.chat_title === "string" && json.chat_title.trim() && json.chat_title.length <= 60) {
+            const title = json.chat_title.trim();
+            // English queries can arrive with Hindi output from multilingual models.
+            // Keep the local first-message title in that case instead of replacing it.
+            const queryHasDevanagari = /[\u0900-\u097f]/u.test(normalized);
+            const titleHasDevanagari = /[\u0900-\u097f]/u.test(title);
+            if (queryHasDevanagari || !titleHasDevanagari) plan.chatTitle = title;
+        }
         return plan;
     } catch (err) {
         return fallbackPlan(normalized, err.message);
