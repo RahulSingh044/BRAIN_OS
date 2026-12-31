@@ -55,6 +55,10 @@
       "target": "nsis",
       "icon": "public/icons/win/icon.ico"
     },
+    "nsis": {
+      "oneClick": false,
+      "include": "scripts/installer.nsh"
+    },
     "linux": {
       "target": "AppImage",
       "category": "Utility",
@@ -62,18 +66,8 @@
     },
     "mac": {
       "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "arm64"
-          ]
-        }
+        "dmg",
+        "zip"
       ],
       "category": "public.app-category.productivity",
       "icon": "public/icons/mac/icon.icns",

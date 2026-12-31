@@ -18,6 +18,7 @@ BrainOS helps you find files, revisit conversations and recall what you worked o
 | Review past activity | [Timeline](everyday-use.md#review-your-activity) in the sidebar |
 | Ask a question or launch an app from anywhere | [Spotlight](everyday-use.md#use-spotlight) with **Ctrl + Shift + Space** |
 | Stop the desktop app | [Quit Brain OS](privacy.md#how-do-i-stop-brainos) in the system tray |
+| Uninstall and choose whether to keep local data | [Uninstall BrainOS](getting-started.md#uninstall-brainos) |
 | Fix setup, search or import problems | [Troubleshooting](troubleshooting.md) |
 
 ## Before using personal data

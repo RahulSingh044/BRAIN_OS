@@ -5,10 +5,11 @@ import path from "path";
 
 const APP_NAME = "BrainOS";
 const BACKGROUND_ARG = "--background-startup";
+const LINUX_STARTUP_FILE = path.join(os.homedir(), ".config", "autostart", "brainos.desktop");
 
 function getStartupTarget() {
   return {
-    path: process.execPath,
+    path: process.platform === "linux" ? process.env.APPIMAGE || process.execPath : process.execPath,
     args: [BACKGROUND_ARG],
   };
 }
@@ -37,6 +38,17 @@ export function registerStartup() {
     registerMac(startupTarget);
   } else {
     registerLinux(startupTarget);
+  }
+}
+
+export function unregisterStartup() {
+  if (process.platform === "darwin") {
+    app.setLoginItemSettings({ openAtLogin: false });
+  } else if (fs.existsSync(LINUX_STARTUP_FILE)) {
+    const entry = fs.readFileSync(LINUX_STARTUP_FILE, "utf8");
+    if (/^Name=BrainOS$/m.test(entry) && /^Exec=.* --background-startup$/m.test(entry)) {
+      fs.unlinkSync(LINUX_STARTUP_FILE);
+    }
   }
 }
 
@@ -84,8 +96,7 @@ function registerMac(startupTarget) {
 }
 
 function registerLinux(startupTarget) {
-  const autostartDir = path.join(os.homedir(), ".config", "autostart");
-  const desktopPath = path.join(autostartDir, "brainos.desktop");
+  const desktopPath = LINUX_STARTUP_FILE;
   const execLine = [startupTarget.path, ...startupTarget.args]
     .map(quoteDesktopExecArg)
     .join(" ");
@@ -112,7 +123,7 @@ function registerLinux(startupTarget) {
       }
     }
 
-    fs.mkdirSync(autostartDir, { recursive: true });
+    fs.mkdirSync(path.dirname(desktopPath), { recursive: true });
     fs.writeFileSync(desktopPath, desktopEntry, "utf8");
     console.log("[BrainOS] startup registered (Linux)");
   } catch (err) {
