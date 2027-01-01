@@ -31,7 +31,7 @@ Open the main BrainOS window and select **AI providers** in the top right. You c
 
 ## I can see a file but search misses its contents
 
-A file can appear in **Files** before its contents are searchable. Try the exact filename first. If that works, open the original and check that it contains the words you searched for. For semantic search, enable **Shared embeddings** with OpenRouter before indexing. Check provider credits and model access if summaries or embeddings are missing.
+A file can appear in **Files** before its contents are searchable. Try the exact filename first. If that works, open the original and check that it contains the words you searched for. For semantic search, enable **Shared embeddings** with an eligible provider before indexing. Check provider credits and model access if summaries or embeddings are missing.
 
 Use **New Query** and the question box at the bottom of the page for these searches.
 

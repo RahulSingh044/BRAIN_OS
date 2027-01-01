@@ -33,7 +33,7 @@ If you installed the BrainOS browser extension, remove it separately from your b
 On the **Connect your AI providers** screen, choose one of these paths.
 
 - **Try the app first.** Select **Skip for now**. You can add connections later from **AI providers** in the main window.
-- **Save a connection.** Choose **Groq** or **OpenRouter**, then follow the [provider setup guide](providers.md). After saving, add another connection or select **Choose models**. Review the [task recommendations](models.md) and select **Save and continue** or **Skip for now**.
+- **Save a connection.** Choose **Groq**, **OpenRouter**, **Gemini**, or **OpenAI**, then follow the [provider setup guide](providers.md). After saving, check the task coverage message and select **Choose models**. Review the [task recommendations](models.md) and select **Save and continue** or **Skip for now**.
 
 BrainOS remembers **Save and continue** or **Skip for now** on this device. If you already see **Brain OS Search**, you can start there.
 

@@ -4,12 +4,18 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import ModelSetup from "./ModelSetup";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ArrowUpRight, Brain, Check, LoaderCircle, LockKeyhole, Plus, Route, Zap } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Bot, Brain, Check, LoaderCircle, LockKeyhole, Plus, Route, Sparkles, Zap } from "lucide-react";
 import type { Connection, ProviderAPI, ProviderState } from "@/types/providers";
 
 const button = "rounded-lg px-3 py-2 text-sm font-medium transition hover:bg-white/10 disabled:opacity-50";
 const primary = button + " bg-cyan-300 text-zinc-950 hover:bg-cyan-200 flex items-center justify-center gap-2";
 const field = "mt-2 w-full rounded-lg border border-white/15 bg-black/30 px-3 py-2.5 text-white placeholder:text-zinc-600 focus:border-cyan-300 focus:outline-none";
+const providerIcons = {
+  groq: { icon: Zap, color: "bg-orange-400/10 text-orange-300" },
+  openrouter: { icon: Route, color: "bg-violet-400/10 text-violet-300" },
+  gemini: { icon: Sparkles, color: "bg-blue-400/10 text-blue-300" },
+  openai: { icon: Bot, color: "bg-emerald-400/10 text-emerald-300" },
+};
 
 export default function ProviderSetup({ firstLaunch = false, models = false }: { firstLaunch?: boolean; models?: boolean }) {
   const router = useRouter();
@@ -73,6 +79,9 @@ export default function ProviderSetup({ firstLaunch = false, models = false }: {
   }
 
   const connections = state?.connections ?? [];
+  const missingTasks = state?.tasks.filter(task => !task.choices.length) ?? [];
+  const providersForAllGaps = state?.providers.filter(provider =>
+    missingTasks.every(task => task.providers.includes(provider.id))) ?? [];
   const selected = state?.providers.find(p => p.id === editor?.provider);
   const providerName = (id: string) => state?.providers.find(p => p.id === id)?.name;
   const suggested = [selected?.name, ...Array.from({ length: connections.length }, (_, i) =>
@@ -118,18 +127,36 @@ export default function ProviderSetup({ firstLaunch = false, models = false }: {
             Secure storage is unavailable. Unlock or set up your system keyring and restart BrainOS to save keys.
           </p>}
           {!editor && <div className="grid gap-3 sm:grid-cols-2">
-            {state.providers.map(p => (
-              <button key={p.id} disabled={!state.secure} onClick={() => edit(p.id)}
-                className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/[.035] p-5 text-left transition enabled:hover:border-cyan-300/50 enabled:hover:bg-cyan-300/5 disabled:opacity-50">
-                <span className={p.id === "groq" ? "rounded-xl bg-orange-400/10 p-3 text-orange-300" : "rounded-xl bg-violet-400/10 p-3 text-violet-300"}>
-                  {p.id === "groq" ? <Zap /> : <Route />}
-                </span>
-                <span className="flex-1 font-semibold">{p.name}
-                  <span className="mt-1 block text-xs font-normal text-zinc-400">Add connection</span>
-                </span>
-                <Plus size={18} className="text-zinc-400 group-hover:text-cyan-300" />
-              </button>
-            ))}
+            {state.providers.map(p => {
+              const { icon: Icon, color } = providerIcons[p.id as keyof typeof providerIcons] ??
+                { icon: Brain, color: "bg-white/10 text-zinc-300" };
+              return (
+                <button key={p.id} disabled={!state.secure} onClick={() => edit(p.id)}
+                  className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/[.035] p-5 text-left transition enabled:hover:border-cyan-300/50 enabled:hover:bg-cyan-300/5 disabled:opacity-50">
+                  <span className={"rounded-xl p-3 " + color}>
+                    <Icon aria-hidden="true" />
+                  </span>
+                  <span className="flex-1 font-semibold">{p.name}
+                    <span className="mt-1 block text-xs font-normal text-zinc-400">Add connection</span>
+                  </span>
+                  <Plus size={18} className="text-zinc-400 group-hover:text-cyan-300" />
+                </button>
+              );
+            })}
+          </div>}
+
+          {!editor && connections.length > 0 && <div role="status" className="rounded-xl border border-white/10 p-4 text-sm">
+            {missingTasks.length === 0 ? <p className="text-emerald-300">
+              Your connections cover all {state.tasks.length} AI tasks. You can choose models now.
+            </p> : <>
+              <p className="text-amber-200">No eligible model for {missingTasks.map(task => task.name).join(", ")}.</p>
+              <p className="mt-1 text-zinc-400">
+                You can continue with the tasks your connections cover.
+                {providersForAllGaps.length > 0 &&
+                  " For the remaining tasks, use a connection with supported models from " +
+                  providersForAllGaps.map(provider => provider.name).join(" or ") + "."}
+              </p>
+            </>}
           </div>}
 
           {editor && selected && <form autoComplete="off" className="space-y-4 rounded-2xl border border-white/10 bg-white/[.03] p-6"

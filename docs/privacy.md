@@ -22,8 +22,8 @@ BrainOS keeps local databases for chat history, memories, indexed files and acti
 - **Working memory** sends recent conversation turns, including answers. **Memory classification** sends sentences from your latest message. Each has its own switch.
 - **File summaries** sends filenames, language and excerpts. **Image understanding** sends images for description and transcription. These tasks can run when indexed files change.
 - **Timeline** can send activity events, file and folder names, commands, app names and timestamps.
-- **Shared embeddings** sends queries, remembered facts, file excerpts and summaries to OpenRouter. This can send excerpts even when file summaries are off.
-- **Key verification.** BrainOS sends the key directly to Groq or OpenRouter when you save or test that connection. It stores saved keys encrypted on the device. Connection names are visible, so keep secrets out of them.
+- **Shared embeddings** sends queries, remembered facts, file excerpts and summaries to the provider you select for embeddings. This can send excerpts even when file summaries are off.
+- **Key verification.** BrainOS sends the key directly to the selected provider when you save or test that connection. It stores saved keys encrypted on the device. Connection names are visible, so keep secrets out of them.
 
 On a fresh install, **Skip for now** leaves AI calls off. To stop new AI requests later, clear all task assignments and chat overrides or remove all connections. This leaves local recording, chats and indexed data in place. Providers may charge for processing and apply their own retention policies.
 

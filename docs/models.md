@@ -21,22 +21,20 @@ You can return to **Task models** in the top right of the main window at any tim
 
 ## How are recommendations chosen?
 
-BrainOS maintains an ordered list of provider and model pairs for each task. The first pair with a saved connection is recommended. If multiple keys match, the earliest connection wins. The list is curated and does not check account-specific model access.
+BrainOS maintains an ordered list of provider and model pairs for each task. The first eligible pair with a saved connection is recommended. If multiple keys match, the earliest connection wins. For Gemini and OpenAI, a model must also appear in the model list returned when you save or test the key.
 
 Select the **Recommended** line beneath a task to reset just that choice. **Use recommended models** replaces all draft choices, including manual overrides. Save to keep the changes.
 
 ## Why is a model missing?
 
-| Task | Eligible connections |
+| With only this provider | Tasks covered by the BrainOS catalog |
 | --- | --- |
-| Chat (search planning and answers) | Groq or OpenRouter |
-| Working memory and memory classification | Groq or OpenRouter |
-| File summaries | Groq or OpenRouter |
-| Image understanding | Groq or OpenRouter vision models |
-| Shared embeddings | OpenRouter embedding models |
-| Timeline (activity and session summaries) | Groq or OpenRouter |
+| Groq | Chat, both memory tasks, file summaries, image understanding, and timeline summaries |
+| OpenRouter | All seven tasks, including shared embeddings |
+| Gemini | All seven tasks with access to a supported Gemini generation model and Gemini Embedding 2 |
+| OpenAI | All seven tasks with access to GPT-5.4 mini or nano and `text-embedding-3-small` |
 
-If a required connection is missing, add one in **AI providers**, then reopen **Task models**. Replacing a key keeps its assignments. Removing a connection clears its assignments without switching to another key.
+BrainOS recommends Gemini 3.8 Flash or GPT-5.4 mini for Chat and images, and Gemini 3.5 Flash-Lite or GPT-5.4 nano for memory and summaries. **AI providers** shows whether your saved connections have an eligible model for every task. For missing models, check the key's access and test it again, or add another connection. Replacing a key keeps its assignments. Removing a connection clears its assignments.
 
 ## What does each task do?
 
@@ -52,4 +50,4 @@ If a required connection is missing, add one in **AI providers**, then reopen **
 
 **File summaries** sends the filename, language and selected passages to your model when a file is indexed. With this task off, BrainOS still indexes text and uses the filename as a label.
 
-**Shared embeddings** uses OpenRouter to search by meaning. Enable it before scanning your files. Changing embedding models excludes incompatible vectors. There is no automatic rebuild. Without embeddings, you can still search by keyword and recall facts by matching words.
+**Shared embeddings** uses an eligible OpenRouter, Gemini, or OpenAI model to search by meaning. Enable it before scanning your files. Changing embedding models excludes incompatible vectors. There is no automatic rebuild. Without embeddings, you can still search by keyword and recall facts by matching words.

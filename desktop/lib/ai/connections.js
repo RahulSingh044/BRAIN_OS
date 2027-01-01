@@ -1,5 +1,6 @@
 import { createEmbeddings, createInference, InferenceError } from "./inference.js";
-import { tasks, taskOptions, validateAssignments } from "./tasks.js";
+import { GEMINI_MODELS, geminiHeaders } from "./gemini.js";
+import { supportsModel, tasks, taskOptions, validateAssignments } from "./tasks.js";
 import { randomUUID } from "node:crypto";
 
 const catalog = [
@@ -8,7 +9,7 @@ const catalog = [
     keys: "https://console.groq.com/keys",
     chat: "https://api.groq.com/openai/v1/chat/completions",
     endpoint: "https://api.groq.com/openai/v1/models",
-    valid: data => Array.isArray(data),
+    valid: body => Array.isArray(body?.data),
   },
   {
     id: "openrouter", name: "OpenRouter",
@@ -16,7 +17,29 @@ const catalog = [
     embeddings: "https://openrouter.ai/api/v1/embeddings",
     chat: "https://openrouter.ai/api/v1/chat/completions",
     endpoint: "https://openrouter.ai/api/v1/key",
-    valid: data => data && typeof data === "object" && !Array.isArray(data),
+    valid: body => body?.data && typeof body.data === "object" && !Array.isArray(body.data),
+  },
+  {
+    id: "gemini", name: "Gemini",
+    keys: "https://aistudio.google.com/apikey",
+    endpoint: GEMINI_MODELS,
+    chat: model => `${GEMINI_MODELS}/${model}:generateContent`,
+    embeddings: model => `${GEMINI_MODELS}/${model}:batchEmbedContents`,
+    headers: geminiHeaders,
+    listModels: body => Array.isArray(body?.models) &&
+      body.models.map(model => model?.name?.replace(/^models\//, "")),
+    pageParameter: "pageToken",
+    nextPage: body => body.nextPageToken,
+  },
+  {
+    id: "openai", name: "OpenAI",
+    keys: "https://platform.openai.com/api-keys",
+    endpoint: "https://api.openai.com/v1/models",
+    chat: "https://api.openai.com/v1/chat/completions",
+    embeddings: "https://api.openai.com/v1/embeddings",
+    listModels: body => Array.isArray(body?.data) && body.data.map(model => model?.id),
+    pageParameter: "after",
+    nextPage: body => body.has_more ? body.last_id : null,
   },
 ];
 
@@ -29,21 +52,44 @@ function provider(id) {
 }
 
 async function verify(item, key, request) {
-  let response;
+  const endpoint = new URL(item.endpoint);
+  const modelIds = new Set();
+  const pageTokens = new Set();
+  const signal = AbortSignal.timeout(12000);
   try {
-    response = await request(item.endpoint, {
-      headers: { Authorization: `Bearer ${key}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(12000),
-    });
-    if (response.ok && item.valid((await response.json()).data)) return;
-  } catch {
+    for (;;) {
+      const response = await request(endpoint.href, {
+        headers: item.headers?.(key) ?? { Authorization: `Bearer ${key}` },
+        redirect: "error",
+        signal,
+      });
+      if ([401, 403].includes(response.status))
+        throw new ConnectionError("The provider rejected this key. Check the key and its permissions.");
+      if (response.status === 429)
+        throw new ConnectionError("Too many requests. Wait a moment and try again.");
+      if (item.id === "gemini" && response.status === 400) {
+        const body = await response.json().catch(() => null);
+        if (body?.error?.details?.some(detail => detail.reason === "API_KEY_INVALID"))
+          throw new ConnectionError("The provider rejected this key. Check the key and its permissions.");
+      }
+      if (!response.ok) break;
+      const body = await response.json();
+      if (item.valid?.(body)) return undefined;
+      const models = item.listModels?.(body);
+      if (!Array.isArray(models)) break;
+      for (const id of models) {
+        if (typeof id === "string" && id.length) modelIds.add(id);
+      }
+      const page = item.nextPage?.(body);
+      if (!page) return [...modelIds];
+      if (typeof page !== "string" || pageTokens.has(page)) break;
+      pageTokens.add(page);
+      endpoint.searchParams.set(item.pageParameter, page);
+    }
+  } catch (error) {
+    if (error instanceof ConnectionError) throw error;
     throw new ConnectionError("Could not reach the provider. Check your connection and retry.");
   }
-  if ([401, 403].includes(response.status))
-    throw new ConnectionError("The provider rejected this key. Check the key and its permissions.");
-  if (response.status === 429)
-    throw new ConnectionError("Too many requests. Wait a moment and try again.");
   throw new ConnectionError("The provider could not verify this key. Try again later.");
 }
 
@@ -53,12 +99,13 @@ export function createConnections(store, storage, openExternal, request = fetch)
     !(process.platform === "linux" && storage.getSelectedStorageBackend() === "basic_text");
 
   function state() {
-    const connections = rows().map(({ id, provider, name }) => ({ id, provider, name }));
+    const saved = rows();
+    const connections = saved.map(({ id, provider, name }) => ({ id, provider, name }));
     return {
       background: store.get("background", {}),
       active: store.get("active", false),
       modelsReviewed: store.get("modelsReviewed", false),
-      tasks: taskOptions(connections),
+      tasks: taskOptions(saved),
       assignments: store.get("assignments", {}),
       completed: store.get("completed", false),
       secure: available(),
@@ -91,11 +138,14 @@ export function createConnections(store, storage, openExternal, request = fetch)
   function resolveTask(task, choice = store.get("assignments", {})[task.id]) {
     if (!choice) throw new InferenceError("unassigned", `Choose a model for ${task.name} in Task models.`);
     const row = rows().find(r => r.id === choice.connectionId);
-    const eligible = row && task.priority.some(p => p.provider === row.provider && p.model === choice.model);
+    const eligible = row && task.priority.some(candidate =>
+      candidate.model === choice.model && supportsModel(row, candidate));
     if (!eligible) throw new InferenceError("invalid_assignment", `Review the connection and model for ${task.name}.`);
+    const item = provider(row.provider);
+    const endpoint = task.id === "embedding" ? item.embeddings : item.chat;
     return {
       provider: row.provider, connectionId: row.id, model: choice.model,
-      endpoint: task.id === "embedding" ? provider(row.provider).embeddings : provider(row.provider).chat, key: unlock(row),
+      endpoint: typeof endpoint === "function" ? endpoint(choice.model) : endpoint, key: unlock(row),
     };
   }
 
@@ -137,11 +187,11 @@ export function createConnections(store, storage, openExternal, request = fetch)
         throw new ConnectionError("Add a new connection to change providers.");
       const name = typeof input.name === "string" ? input.name.trim() : "";
       const key = typeof input.key === "string" ? input.key.trim() : "";
-      if (!name || name.length > 60 || /[\r\n]|gsk_|sk-or-/i.test(name))
+      if (!name || name.length > 60 || /[\r\n]|gsk_|sk-(?:or-|proj-|svcacct-)?[a-z0-9_-]{16,}|AIza[a-z0-9_-]{25,}/i.test(name))
         throw new ConnectionError("Enter a short connection name without credentials.");
       if (!/^[!-~]{8,1024}$/.test(key) || name.includes(key))
         throw new ConnectionError("Enter a valid API key in the key field only.");
-      await verify(item, key, request);
+      const models = await verify(item, key, request);
       // Read again after network I/O so simultaneous saves cannot lose another connection.
       const all = rows();
       if (previous) find(previous.id);
@@ -150,13 +200,19 @@ export function createConnections(store, storage, openExternal, request = fetch)
       const row = {
         id: previous?.id ?? randomUUID(), provider: item.id, name,
         encrypted: storage.encryptString(key).toString("base64"),
+        ...(models !== undefined && { models }),
       };
       store.set("connections", previous ? all.map(r => r.id === row.id ? row : r) : [...all, row]);
       return state();
     },
     async test(id) {
       const row = find(id);
-      await verify(provider(row.provider), unlock(row), request);
+      const models = await verify(provider(row.provider), unlock(row), request);
+      if (models !== undefined) {
+        // A test using an old key must not overwrite the replacement key's catalog.
+        store.set("connections", rows().map(current => current.id === id && current.encrypted === row.encrypted
+          ? { ...current, models } : current));
+      }
       return state();
     },
     remove(id) {

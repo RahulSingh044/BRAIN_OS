@@ -8,7 +8,7 @@ BrainOS helps you find files, revisit conversations and recall what you worked o
 
 | I want to… | Where to go |
 | --- | --- |
-| Add a Groq or OpenRouter key | [AI providers](providers.md) in the top right of the main window |
+| Add a provider API key | [AI providers](providers.md) in the top right of the main window |
 | Choose a model for a task | [Task models](models.md) in the top right of the main window |
 | Check or replace a key | [AI providers → Saved connections](providers.md#how-do-i-check-or-replace-a-key) |
 | Add a folder | [Import Data](getting-started.md#import-a-folder) at the bottom of the sidebar |
