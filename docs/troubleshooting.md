@@ -14,6 +14,8 @@ Open the main BrainOS window and select **AI providers** in the top right. You c
 | **That connection name is already in use** | Choose a different label, such as **Work Groq**. Names must be unique across providers. Changing capitalization alone does not work. |
 | **Enter a short connection name without credentials** | Enter a label between 1 and 60 characters on one line. Paste the key only in **API key**. |
 | **The provider rejected this key** | Check that the selected provider issued the key. Copy it again without quotes, spaces or a `Bearer` prefix. Check the key’s permissions with the provider. |
+| **API key needs attention** | An AI task tried to use a saved key and the provider rejected it. Open **AI providers**, find the connection named in the alert, and choose **Test** or **Replace key**. |
+| **Provider credits needed** | The provider blocked an AI request because of insufficient credits or a spending limit. Check billing for the connection named in the alert. A key can pass **Test** while inference is still blocked by billing. |
 | **Could not reach the provider** | Check your internet connection and whether the provider is reachable on your network. Retry once connectivity returns. |
 | **Too many requests** | Pause before retrying. Avoid repeatedly selecting **Test**. |
 | **Could not unlock this key** | Check the system keyring. If the key still cannot be unlocked, select **Replace key** and provide a valid key. |

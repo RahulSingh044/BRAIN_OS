@@ -27,6 +27,7 @@ import {
   unregisterShortcuts,
 } from "../shortcut/spotlight.shortcut.js";
 import { startNextServer, stopNextServer } from "./start-production.js";
+import { enableNotifications } from "./notifications.js";
 
 // Spotlight
 import { setApps } from "../../lib/spotlight/app.cache.js";
@@ -43,6 +44,7 @@ const __dirname = path.dirname(__filename);
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("disable-gpu");
 app.commandLine.appendSwitch("disable-software-rasterizer");
+if (process.platform === "win32") app.setAppUserModelId("com.brainos.desktop");
 
 // Ignore EPIPE errors on stdout/stderr in packaged apps on Windows
 process.on("uncaughtException", (err) => {
@@ -256,6 +258,7 @@ if (gotTheLock) app.whenReady().then(async () => {
 
     // 6. Create main window
     startupComplete = true;
+    enableNotifications();
     if (!isBackgroundStartup || showOnStartup) {
       createWindow();
     }

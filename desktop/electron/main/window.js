@@ -20,8 +20,12 @@ export function getAppURL() {
     return `http://127.0.0.1:${runtimePort}`;
 }
 
-export const createWindow = () => {
+export const createWindow = (page) => {
+    const url = page ? new URL(page, getAppURL()).href : getAppURL();
     if (mainWindow && !mainWindow.isDestroyed()) {
+        if (page && mainWindow.webContents.getURL() !== url) {
+            mainWindow.loadURL(url).catch(() => console.warn("[BrainOS] Could not open the requested page."));
+        }
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
@@ -40,7 +44,7 @@ export const createWindow = () => {
         },
     });
 
-    mainWindow.loadURL(getAppURL());
+    mainWindow.loadURL(url);
 
     mainWindow.on("close", (event) => {
         if (isQuitting) return;
@@ -57,8 +61,8 @@ export const createWindow = () => {
     return mainWindow;
 };
 
-export function showMainWindow() {
-    return createWindow();
+export function showMainWindow(page) {
+    return createWindow(page);
 }
 
 export function getMainWindow() {

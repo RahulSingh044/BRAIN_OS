@@ -16,6 +16,10 @@ function check(condition, message) {
 }
 
 const hasText = value => typeof value === "string" && value.trim().length > 0;
+const keyErrors = new Set([
+  "invalid_api_key", "api_key_invalid", "api_key_expired", "api_key_revoked",
+  "api_key_service_blocked", "api_key_ip_address_blocked", "api_key_http_referrer_blocked",
+]);
 
 function buildMessages(taskId, { system, history = [], prompt, image, format }) {
   check(hasText(prompt), "A non-empty prompt is required.");
@@ -48,11 +52,16 @@ function buildMessages(taskId, { system, history = [], prompt, image, format }) 
 }
 
 // Never propagate provider response bodies, request headers or raw network errors.
-function providerError(status) {
+function providerError(status, details) {
   if (!Number.isInteger(status)) status = undefined;
-  if (status === 401 || status === 403)
+  const reasons = [details?.code, ...(Array.isArray(details?.details) ? details.details.map(d => d?.reason) : [])];
+  const keyRejected = status === 401 ||
+    reasons.some(reason => typeof reason === "string" && keyErrors.has(reason.toLowerCase()));
+  if (keyRejected)
+    return new InferenceError("invalid_api_key", "The provider rejected the saved API key. Test or replace it in AI providers.", status);
+  if (status === 403)
     return new InferenceError("access_denied", "Check the saved key and model permissions.", status);
-  if (status === 402)
+  if (status === 402 || (status === 429 && details?.code === "insufficient_quota"))
     return new InferenceError("insufficient_credits", "Check your provider credit balance.", status);
   if (status === 429)
     return new InferenceError("rate_limited", "Provider rate limit reached. Try again later.", status);
@@ -68,7 +77,6 @@ function parseCompletion(data, format) {
   if (choice?.message?.refusal || choice?.finish_reason === "content_filter")
     throw new InferenceError("refused", "The provider declined this request.");
   const text = choice?.message?.content;
-  if (choice?.error) throw providerError(choice.error.code);
   if (!hasText(text) || choice.finish_reason === "error")
     throw new InferenceError("invalid_response", "The provider returned no usable answer.");
 
@@ -135,7 +143,7 @@ export function createInference(resolve, request = fetch) {
   };
 }
 
-async function postJson(request, { endpoint, provider, key }, body, timeoutMs, signal) {
+async function postJson(request, { endpoint, provider, key, reportKeyIssue }, body, timeoutMs, signal) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let data;
@@ -150,17 +158,29 @@ async function postJson(request, { endpoint, provider, key }, body, timeoutMs, s
       signal: abort,
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw providerError(response.status);
+    if (!response.ok) {
+      const error = response.status === 400 || response.status === 403 || response.status === 429
+        ? (await response.json().catch(() => null))?.error : undefined;
+      throw providerError(response.status, error);
+    }
     data = await response.json();
+    if (data?.error) throw providerError(data.error.code, data.error);
+    if (data?.choices?.[0]?.error) {
+      const error = data.choices[0].error;
+      throw providerError(error.code, error);
+    }
   } catch (error) {
-    if (error instanceof InferenceError) throw error;
+    if (error instanceof InferenceError) {
+      if (error.code === "invalid_api_key" || error.code === "insufficient_credits") reportKeyIssue?.(error.code);
+      throw error;
+    }
     if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
     if (timeout.aborted) throw new InferenceError("timeout", "The provider request timed out.");
     if (error instanceof SyntaxError)
       throw new InferenceError("invalid_response", "The provider returned an unreadable response.");
     throw new InferenceError("network", "Could not reach the provider.");
   }
-  if (data?.error) throw providerError(data.error.code);
+  reportKeyIssue?.(null);
   return data;
 }
 

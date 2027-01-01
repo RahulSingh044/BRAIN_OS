@@ -93,8 +93,9 @@ async function verify(item, key, request) {
   throw new ConnectionError("The provider could not verify this key. Try again later.");
 }
 
-export function createConnections(store, storage, openExternal, request = fetch) {
+export function createConnections(store, storage, openExternal, request = fetch, onKeyIssuesChanged = () => {}) {
   const rows = () => store.get("connections", []);
+  const keyIssues = new Map();
   const available = () => storage.isEncryptionAvailable() &&
     !(process.platform === "linux" && storage.getSelectedStorageBackend() === "basic_text");
 
@@ -109,6 +110,7 @@ export function createConnections(store, storage, openExternal, request = fetch)
       assignments: store.get("assignments", {}),
       completed: store.get("completed", false),
       secure: available(),
+      keyIssues: [...keyIssues.values()],
       providers: catalog.map(({ id, name }) => ({ id, name })),
       connections,
     };
@@ -133,6 +135,18 @@ export function createConnections(store, storage, openExternal, request = fetch)
     }
   }
 
+  function publishKeyIssue(id, issue) {
+    if (issue) {
+      if (keyIssues.get(id)?.kind === issue.kind) return;
+      keyIssues.set(id, issue);
+    } else if (!keyIssues.delete(id)) return;
+    try {
+      onKeyIssuesChanged([...keyIssues.values()], issue);
+    } catch {
+      console.warn("[BrainOS] Could not publish the provider key status.");
+    }
+  }
+
   // Resolve on every call so changes to keys and assignments take effect immediately.
   // Never substitute a recommendation for a missing or intentionally cleared assignment.
   function resolveTask(task, choice = store.get("assignments", {})[task.id]) {
@@ -146,6 +160,14 @@ export function createConnections(store, storage, openExternal, request = fetch)
     return {
       provider: row.provider, connectionId: row.id, model: choice.model,
       endpoint: typeof endpoint === "function" ? endpoint(choice.model) : endpoint, key: unlock(row),
+      reportKeyIssue(kind) {
+        if ((keyIssues.get(row.id)?.kind ?? null) === kind) return;
+        const current = rows().find(connection => connection.id === row.id);
+        if (current?.encrypted !== row.encrypted) return;
+        publishKeyIssue(row.id, kind ? {
+          connectionId: row.id, name: current.name, providerName: item.name, kind,
+        } : undefined);
+      },
     };
   }
 
@@ -203,15 +225,17 @@ export function createConnections(store, storage, openExternal, request = fetch)
         ...(models !== undefined && { models }),
       };
       store.set("connections", previous ? all.map(r => r.id === row.id ? row : r) : [...all, row]);
+      if (previous) publishKeyIssue(row.id);
       return state();
     },
     async test(id) {
       const row = find(id);
       const models = await verify(provider(row.provider), unlock(row), request);
-      if (models !== undefined) {
+      if (rows().some(current => current.id === id && current.encrypted === row.encrypted)) {
         // A test using an old key must not overwrite the replacement key's catalog.
-        store.set("connections", rows().map(current => current.id === id && current.encrypted === row.encrypted
-          ? { ...current, models } : current));
+        if (models !== undefined)
+          store.set("connections", rows().map(current => current.id === id ? { ...current, models } : current));
+        if (keyIssues.get(id)?.kind === "invalid_api_key") publishKeyIssue(id);
       }
       return state();
     },
@@ -224,6 +248,7 @@ export function createConnections(store, storage, openExternal, request = fetch)
       const background = store.get("background", {});
       for (const key of Object.keys(background)) if (!assignments[key]) background[key] = false;
       store.set({ connections: rows().filter(r => r.id !== id), assignments, background });
+      publishKeyIssue(id);
       return state();
     },
   };

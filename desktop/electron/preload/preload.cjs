@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     save: (input) => ipcRenderer.invoke("providers:save", input),
     test: (id) => ipcRenderer.invoke("providers:test", id),
     remove: (id) => ipcRenderer.invoke("providers:remove", id),
+    onKeyIssues: (callback) => {
+      const listener = (_, issues) => callback(issues);
+      ipcRenderer.on("providers:key-issues", listener);
+      return () => { ipcRenderer.removeListener("providers:key-issues", listener); };
+    },
   },
 
   files: {

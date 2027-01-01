@@ -3,6 +3,7 @@ import { safeStorage, shell } from "electron";
 import { activityDb } from "../activityDb.js";
 import { createConnections } from "./connections.js";
 import { createProviderStore } from "./providerStore.js";
+import { publishKeyIssues } from "../../electron/main/notifications.js";
 
 export { InferenceError } from "./inference.js";
 export { ConnectionError } from "./connections.js";
@@ -10,7 +11,7 @@ export { ConnectionError } from "./connections.js";
 let service;
 export function getProviderService() {
   service ??= createConnections(createProviderStore(activityDb), safeStorage,
-    url => shell.openExternal(url));
+    url => shell.openExternal(url), fetch, publishKeyIssues);
   return service;
 }
 

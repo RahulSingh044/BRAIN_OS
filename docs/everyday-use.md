@@ -17,6 +17,8 @@ Include something you remember, such as a filename, an app or a time range.
 
 Results depend on the files and activity BrainOS has recorded. For details that matter, check the original file or activity record.
 
+If you switch away from BrainOS while it is answering, you’ll get a desktop notification once the response is saved. Select it to reopen the chat. Delivery follows your operating system’s notification settings.
+
 ## Reopen a conversation
 
 Expand **Chat** in the sidebar and select a recent conversation. To ask about a different topic, select **New Query**. Starting a new query leaves earlier chats in the list.

@@ -1,4 +1,5 @@
 import { isSearchSender } from "../main/window.js";
+import { notifyChatReady } from "../main/notifications.js";
 import { ipcMain } from "electron";
 import {
   updateChatTitle,
@@ -38,13 +39,22 @@ export function registerChatsIPC() {
     }
   });
 
-  ipcMain.handle("chats:save-message", async (_, { chatId, role, content }) => {
+  ipcMain.handle("chats:save-message", async (event, { chatId, role, content }) => {
+    if (!isSearchSender(event)) return { success: false, error: "Invalid chat window." };
+    let messageId;
     try {
-      const messageId = saveMessageToChat({ chatId, role, content });
-      return { success: true, messageId };
+      messageId = saveMessageToChat({ chatId, role, content });
     } catch (error) {
       return { success: false, error: error.message };
     }
+    if (role === "assistant") {
+      try {
+        notifyChatReady(chatId);
+      } catch {
+        console.warn("[BrainOS] Could not show the chat notification.");
+      }
+    }
+    return { success: true, messageId };
   });
 
   ipcMain.handle("chats:get-recent-chats", async () => {
