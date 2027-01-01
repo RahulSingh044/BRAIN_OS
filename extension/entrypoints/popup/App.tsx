@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useState } from "react";
 import { browser } from "wxt/browser";
 import "./App.css";
@@ -100,6 +99,8 @@ function App() {
   const acceptPrivacyPolicy = async () => {
     if (!accepted) return;
 
+    setErrorMessage("");
+
     const consent: ConsentRecord = {
       accepted: true,
       policyVersion: PRIVACY_POLICY_VERSION,
@@ -157,8 +158,16 @@ function App() {
 
       {step !== "loading" && (
         <div className="progress">
-          <span className={step === "privacy" || step === "checking" || step === "result" ? "active" : ""} />
-          <span className={step === "checking" || step === "result" ? "active" : ""} />
+          <span
+            className={
+              step === "privacy" || step === "checking" || step === "result"
+                ? "active"
+                : ""
+            }
+          />
+          <span
+            className={step === "checking" || step === "result" ? "active" : ""}
+          />
           <span className={step === "result" ? "active" : ""} />
         </div>
       )}
@@ -242,6 +251,12 @@ function App() {
             </span>
           </label>
 
+          {errorMessage && (
+            <div className="inline-error" role="alert">
+              {errorMessage}
+            </div>
+          )}
+
           <button
             className="cta"
             disabled={!accepted}
@@ -324,7 +339,7 @@ function App() {
                 did not respond.
               </p>
 
-              <div className="error-card">
+              <div className="error-card" role="alert">
                 {errorMessage}
               </div>
 
