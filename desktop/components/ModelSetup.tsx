@@ -101,7 +101,9 @@ export default function ModelSetup({ state, firstLaunch, busy, error, notice, on
                         {retired && <p className="text-sm text-amber-300">Saved model unavailable. Review this task.</p>}
                       </div>
                       {!best ? <p className="text-sm text-zinc-400">
-                        Requires {task.providers.map(providerName).join(" or ")}. Add a connection in AI providers.
+                        {state.connections.some(c => task.providers.includes(c.provider))
+                          ? "Your saved connections have no eligible model for this task. Check model access and retest the key in AI providers."
+                          : `Add a connection from ${task.providers.map(providerName).join(" or ")} in AI providers.`}
                       </p> : <div className="min-w-0 space-y-2">
                         <div className="grid gap-2">
                           <select className={select} aria-label={task.name + " connection"} title="Provider connection"

@@ -6,6 +6,10 @@ const qwen = { provider: "groq", model: "qwen/qwen3.8-27b" };
 const mini = { provider: "openrouter", model: "openai/gpt-4o-mini" };
 const precise = { provider: "openrouter", model: "openai/gpt-4.1-mini" };
 const summary = { provider: "openrouter", model: "qwen/qwen3-32b" };
+const openaiMini = { provider: "openai", model: "gpt-5.4-mini" };
+const openaiNano = { provider: "openai", model: "gpt-5.4-nano" };
+const geminiLite = { provider: "gemini", model: "gemini-3.5-flash-lite" };
+const geminiFlash = { provider: "gemini", model: "gemini-3.8-flash" };
 
 const backgroundLabels = {
   working_memory: "Send recent chat messages to update working memory",
@@ -22,35 +26,42 @@ function task(id, group, name, description, priority) {
 
 export const tasks = [
   task("chat", "Chat & search", "Chat",
-    "Plan each search and answer your question using the same model.", [large, precise, fast, mini]),
+    "Plan each search and answer your question using the same model.", [large, precise, fast, mini, openaiMini, geminiFlash, openaiNano, geminiLite]),
   task("working_memory", "Memory", "Working memory",
-    "Track what you're working on, key details and open questions in this chat so follow-ups make sense.", [large, fast, qwen, precise, mini]),
+    "Track what you're working on, key details and open questions in this chat so follow-ups make sense.", [large, fast, qwen, precise, mini, openaiNano, geminiLite, openaiMini, geminiFlash]),
   task("memory_classification", "Memory", "Memory classification",
-    "Decide which facts or past events to remember across chats, which details belong only to this chat and what to ignore.", [fast, qwen, large, mini, precise]),
+    "Decide which facts or past events to remember across chats, which details belong only to this chat and what to ignore.", [fast, qwen, large, mini, precise, openaiNano, geminiLite, openaiMini, geminiFlash]),
   task("file_summary", "Files & images", "File summaries",
-    "Summarize documents during indexing.", [summary, mini, fast, large, precise, qwen]),
+    "Summarize documents during indexing.", [summary, mini, fast, large, precise, qwen, openaiNano, geminiLite, openaiMini, geminiFlash]),
   task("image_understanding", "Files & images", "Image understanding",
-    "Describe images and read visible text directly with a vision model.", [mini, qwen, precise]),
+    "Describe images and read visible text directly with a vision model.", [mini, qwen, precise, openaiMini, geminiFlash, openaiNano, geminiLite]),
   // Dedicated OCR is on hold. Restore image_text_summary when extracted text is available.
   // task("image_text_summary", "Files & images", "Image text interpretation",
   //   "Summarize text extracted by OCR.", [mini, precise, fast, large, summary, qwen]),
-  // SQLite uses the float32 byte length to distinguish these two vector spaces.
-  // Assign explicit model IDs to stored vectors before adding equal-width models.
+  // SQLite uses float32 byte length to distinguish vector spaces. Keep these
+  // widths distinct until stored vectors carry their embedding model identity.
   task("embedding", "Semantic search", "Shared embeddings",
     "Use one vector space for files, memories and queries. Changing models excludes old vectors until content is indexed again.", [
       { provider: "openrouter", model: "sentence-transformers/all-minilm-l6-v2", dimensions: 384 },
       { provider: "openrouter", model: "openai/text-embedding-3-small", dimensions: 1536 },
+      { provider: "openai", model: "text-embedding-3-small", dimensions: 1024, requestDimensions: true },
+      { provider: "gemini", model: "gemini-embedding-2", dimensions: 768 },
     ]),
   task("timeline", "Timeline", "Activity & session summaries",
-    "Summarize short activity intervals and combine them into a work session overview.", [fast, large, precise, mini]),
+    "Summarize short activity intervals and combine them into a work session overview.", [fast, large, precise, mini, openaiNano, geminiLite, openaiMini, geminiFlash]),
 ];
+
+export function supportsModel(connection, candidate) {
+  return connection.provider === candidate.provider &&
+    (connection.models === undefined || connection.models.includes(candidate.model));
+}
 
 export function taskOptions(connections) {
   return tasks.map(({ priority, ...info }) => ({
     ...info,
     providers: [...new Set(priority.map(p => p.provider))],
-    choices: priority.flatMap(({ provider, model }) =>
-      connections.filter(c => c.provider === provider).map(c => ({ connectionId: c.id, model }))),
+    choices: priority.flatMap(candidate => connections.filter(c => supportsModel(c, candidate))
+      .map(c => ({ connectionId: c.id, model: candidate.model }))),
   }));
 }
 

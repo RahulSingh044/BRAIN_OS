@@ -1,5 +1,6 @@
 import { jsonInstruction } from "./prompts/format.js";
 import { tasks } from "./tasks.js";
+import { geminiChatBody, geminiCompletion, geminiHeaders } from "./gemini.js";
 
 export class InferenceError extends Error {
   constructor(code, message, status) {
@@ -117,22 +118,34 @@ export function createInference(resolve, request = fetch) {
     if (signal?.aborted) throw new InferenceError("cancelled", "Request cancelled.");
 
     const messages = buildMessages(taskId, options);
-    const { provider, connectionId, endpoint, key, model } = resolve(task);
-    const body = { model, messages, temperature, max_completion_tokens: maxTokens };
+    const config = resolve(task);
+    const { provider, connectionId, model } = config;
+    if (provider === "gemini") {
+      const body = geminiChatBody(messages, { model, format, maxTokens, temperature });
+      const data = await postJson(request, config, body, timeoutMs, signal);
+      return { provider, connectionId, model, ...parseCompletion(geminiCompletion(data), format) };
+    }
+    const body = {
+      model, messages, max_completion_tokens: maxTokens,
+      ...(provider === "openai" ? { reasoning_effort: "none" } : { temperature }),
+    };
     if (format === "json") body.response_format = { type: "json_object" };
-    const data = await postJson(request, endpoint, key, body, timeoutMs, signal);
+    const data = await postJson(request, config, body, timeoutMs, signal);
     return { provider, connectionId, model, ...parseCompletion(data, format) };
   };
 }
 
-async function postJson(request, endpoint, key, body, timeoutMs, signal) {
+async function postJson(request, { endpoint, provider, key }, body, timeoutMs, signal) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let data;
   try {
     const response = await request(endpoint, {
       method: "POST",
-      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      headers: {
+        ...(provider === "gemini" ? geminiHeaders(key) : { Authorization: "Bearer " + key }),
+        "Content-Type": "application/json",
+      },
       redirect: "error",
       signal: abort,
       body: JSON.stringify(body),
@@ -155,10 +168,23 @@ export function createEmbeddings(resolve, request = fetch) {
   const task = tasks.find(t => t.id === "embedding");
   return async function embed(input, timeoutMs = 15000) {
     check(Array.isArray(input) && input.length && input.every(hasText), "Expected non-empty texts.");
-    const { provider, model, endpoint, key } = resolve(task);
-    const { dimensions } = task.priority.find(p => p.provider === provider && p.model === model);
-    const result = await postJson(request, endpoint, key, { model, input, encoding_format: "float" }, timeoutMs);
-    const rows = result?.data;
+    const config = resolve(task);
+    const { provider, model } = config;
+    const { dimensions, requestDimensions } = task.priority.find(p => p.provider === provider && p.model === model);
+    let rows;
+    if (provider === "gemini") {
+      const requests = input.map(text => ({
+        model: "models/" + model,
+        content: { parts: [{ text }] },
+        outputDimensionality: dimensions,
+      }));
+      const result = await postJson(request, config, { requests }, timeoutMs);
+      rows = Array.isArray(result?.embeddings) && result.embeddings.map((row, index) => ({ index, embedding: row?.values }));
+    } else {
+      const body = { model, input, encoding_format: "float", ...(requestDimensions && { dimensions }) };
+      const result = await postJson(request, config, body, timeoutMs);
+      rows = result?.data;
+    }
     if (!Array.isArray(rows) || rows.length !== input.length ||
         !rows.sort((a, b) => a?.index - b?.index).every((row, i) =>
           row?.index === i && Array.isArray(row.embedding) && row.embedding.length === dimensions &&
