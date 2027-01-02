@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self';">
+  <title>Set up BrainOS</title>
+  <link rel="stylesheet" href="wizard.css">
+</head>
+<body>
+  <main class="shell">
+    <aside class="sidebar">
+      <div class="brand"><img src="../../public/icons/png/64x64.png" alt=""> <span>BrainOS</span></div>
+      <nav aria-label="Setup progress">
+        <ol id="steps"></ol>
+      </nav>
+      <p class="sidebar-note">Your personal workspace</p>
+    </aside>
+    <section class="content" aria-live="polite">
+      <div class="eyebrow" id="step-label"></div>
+      <h1 id="heading" tabindex="-1"></h1>
+      <p class="description" id="description"></p>
+      <div class="details" id="details"></div>
+    </section>
+    <footer class="actions">
+      <button id="cancel" class="quiet">Cancel</button>
+      <div class="forward">
+        <button id="back" class="secondary">Back</button>
+        <button id="next" class="primary">Continue</button>
+      </div>
+    </footer>
+  </main>
+  <script src="wizard-renderer.js"></script>
+</body>
+</html>
