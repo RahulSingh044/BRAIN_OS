@@ -66,13 +66,33 @@
     },
     "mac": {
       "target": [
-        "dmg",
-        "zip"
+        "dmg"
       ],
       "category": "public.app-category.productivity",
       "icon": "public/icons/mac/icon.icns",
       "artifactName": "BrainOS-${version}-${arch}.${ext}",
       "minimumSystemVersion": "12.0"
+    },
+    "dmg": {
+      "title": "BrainOS",
+      "background": "public/installer/dmg-background.png",
+      "window": {
+        "width": 540,
+        "height": 360
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 160,
+          "type": "file"
+        },
+        {
+          "x": 400,
+          "y": 160,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     }
   },
   "dependencies": {

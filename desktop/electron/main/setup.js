@@ -6,8 +6,10 @@ import path from "node:path";
 import { BRAINOS_DIR } from "../../lib/paths.js";
 import { uninstallHooks } from "../../lib/terminal/installShellHook.js";
 import { unregisterStartup } from "./startup.js";
+import { showSetupWizard } from "../setup/wizard.js";
 
 const setupMarker = path.join(BRAINOS_DIR, ".setup-confirmed");
+const macGuideMarker = path.join(BRAINOS_DIR, ".mac-setup-guide-v1");
 
 export function usesAppSetup() {
   return app.isPackaged && ["darwin", "linux"].includes(process.platform);
@@ -45,18 +47,27 @@ export async function requestScreenRecordingPermission() {
 }
 
 export async function confirmSetup({ isBackgroundStartup = false } = {}) {
-  if (!usesAppSetup() || fs.existsSync(setupMarker)) return true;
+  if (!usesAppSetup()) return true;
 
-  const { response } = await dialog.showMessageBox({
-    type: "question",
-    title: "BrainOS Setup",
-    message: "Set up BrainOS on this computer?",
-    detail: "Continuing enables local activity monitoring, terminal command capture, and launch at login. You can remove these integrations from the BrainOS menu.",
-    buttons: ["Set up BrainOS", "Cancel"],
-    defaultId: 0,
-    cancelId: 1,
-  });
-  if (response !== 0) return false;
+  if (process.platform === "darwin") {
+    const setupConfirmed = fs.existsSync(setupMarker);
+    if (setupConfirmed && fs.existsSync(macGuideMarker)) return true;
+    if (!(await showSetupWizard({ screenAccessGranted: canTrackAppWindows() }))) return false;
+    fs.writeFileSync(macGuideMarker, "");
+    if (setupConfirmed) return true;
+  } else {
+    if (fs.existsSync(setupMarker)) return true;
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      title: "BrainOS Setup",
+      message: "Set up BrainOS on this computer?",
+      detail: "Continuing enables local activity monitoring, terminal command capture, and launch at login. You can remove these integrations from the BrainOS menu.",
+      buttons: ["Set up BrainOS", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return false;
+  }
 
   fs.writeFileSync(setupMarker, "");
   if (!isBackgroundStartup && !canTrackAppWindows()) await requestScreenRecordingPermission();
@@ -132,5 +143,6 @@ export async function prepareUninstall() {
   unregisterStartup();
   if (buttons[response] === "Delete data") await scheduleDataDeletion();
   fs.rmSync(setupMarker, { force: true });
+  fs.rmSync(macGuideMarker, { force: true });
   return true;
 }

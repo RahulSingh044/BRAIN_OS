@@ -274,12 +274,9 @@ const Sidebar = () => {
 
           {!isCollapsed && (
             <div className="truncate">
-              <h1 className="text-sm font-bold tracking-[0.2em] text-white uppercase truncate">
+              <h1 className="text-lg font-bold tracking-[0.2em] text-white uppercase truncate">
                 Brain OS
               </h1>
-              <p className="text-[9px] font-mono text-zinc-600 uppercase">
-                v2.4.0
-              </p>
             </div>
           )}
         </div>

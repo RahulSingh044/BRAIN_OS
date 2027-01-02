@@ -16,11 +16,13 @@ Use the desktop release file for your operating system.
 
 If BrainOS is already running in the background, open its system tray menu and choose **Open Brain OS**.
 
+On macOS, the first launch wizard walks through activity tracking, permissions and the optional browser extension. The extension adds accessible page titles and URLs to your BrainOS activity. Select **Download browser extension** to open the download page, or **Skip for now** to continue without it. Review [What BrainOS records and sends](privacy.md) before starting setup.
+
 On macOS, choose **Open System Settings** during setup if you want BrainOS to record which apps and window titles you use. Enable BrainOS under **Privacy & Security** in the Screen Recording settings, then quit and reopen the app. You can also choose **Continue without access** and enable it later from **BrainOS → Screen Recording Settings…**. Other monitoring continues while app and window tracking is paused.
 
 ## Uninstall BrainOS
 
-- **Windows** — In **Settings → Apps → Installed apps**, find BrainOS and select **Uninstall**. The wizard keeps your local data by default. Check **Permanently delete my local BrainOS data** to erase it.
+- **Windows** — In **Settings → Apps → Installed apps**, find BrainOS and select **Uninstall**. Confirm permanent deletion of local BrainOS data in the wizard.
 - **macOS** — Choose **Uninstall BrainOS…** in the app or tray menu, decide whether to keep your local data, then confirm. After BrainOS quits, move it from **Applications** to the Trash.
 - **Linux** — Choose **Uninstall BrainOS…** in the app or tray menu, decide whether to keep your local data, then confirm. After BrainOS quits, delete the AppImage.
 
